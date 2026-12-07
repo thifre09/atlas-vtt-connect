@@ -1,5 +1,7 @@
 # Connect for Atlas VTT
 
+> **Community build (fork).** This repository republishes [evolJoaoBento/atlas-vtt-connect](https://github.com/evolJoaoBento/atlas-vtt-connect) at commit `cac136e` (6 December 2026) so that a release can be built from it. The source code is unchanged. Modified, as AGPL-3.0 section 5(a) asks to be stated: `manifest.json` (description and version 0.15.1), `versions.json`, this notice and `FORK-SETUP.md`, all on 6 December 2026. It is not made, endorsed or supported by the original author. Setup and release steps (Portuguese): [FORK-SETUP.md](FORK-SETUP.md).
+
 **Compatible with Atlas VTT 0.15.0 to 0.22.0.** Needs Atlas VTT 0.15 or later. With Tabletop for Atlas VTT, it needs Tabletop 1.9.0 (the same fusion release).
 
 **Atlas VTT 0.16's drawings and texts:** a drawing or text you hide from your players in Atlas is never sent to them (the scene, a cutscene, a split party, a shared map). Filled shapes (solid or soft, with their holes), lines of no width and stamps by any pin symbol, turned, reach players as Atlas draws them; dashed lines, arrowheads and a text's outline look not yet.
