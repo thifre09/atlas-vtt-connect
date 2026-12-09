@@ -115,8 +115,21 @@ describe('online protocol', () => {
     });
   });
 
-  it('names what players may send: a resync, a token move, a dice roll, a laser, a roll from their sheet, a ping, a template, a pin they open, the 3D board and their phone in AR and its survey of the table', () => {
-    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-roll', 'token-move']);
+  it('names what players may send: a resync, a token move, a dice roll, a laser, a roll from their sheet, a change to a value of it, a ping, a template, a pin they open, the 3D board and their phone in AR and its survey of the table', () => {
+    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-roll', 'token-move']);
+  });
+
+  describe('sheet-edit', () => {
+    const decode = (message: unknown): { kind: string } => decodeControl(JSON.stringify(message));
+    const ok = { v: 1, type: 'sheet-edit', tokenId: 't1', key: 'hp', value: 12 };
+    it('accepts a number, a text and a tick', () => {
+      for (const value of [12, 'text', true]) expect(decode({ ...ok, value }).kind).toBe('message');
+    });
+    it('refuses a value that is no plain one, an empty or long key, and a bad token', () => {
+      for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(65) }, { ...ok, tokenId: 5 }]) {
+        expect(decode(bad).kind).not.toBe('message');
+      }
+    });
   });
 
   describe('dice-result and the dice offer', () => {

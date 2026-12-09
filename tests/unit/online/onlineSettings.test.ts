@@ -53,8 +53,15 @@ describe('online settings', () => {
       rememberPlayerName: true,
       keepImages: true,
       table: null,
+      playersEditSheets: true,
       shareableProperties: ['tags', 'aliases'],
     });
+  });
+
+  it('lets players edit their sheets unless the stored switch is false', () => {
+    expect(resolveOnlineSettings({}).playersEditSheets).toBe(true);
+    expect(resolveOnlineSettings({ playersEditSheets: false }).playersEditSheets).toBe(false);
+    expect(resolveOnlineSettings({ playersEditSheets: 'no' }).playersEditSheets).toBe(true);
   });
 
   it('logs online play events only when the stored switch is exactly true', () => {
