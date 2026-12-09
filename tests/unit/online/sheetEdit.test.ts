@@ -31,8 +31,14 @@ describe('editableFields', () => {
   });
   it('offers nothing without a read template or for another kind of stat block', () => {
     expect(editableFields({ atlasTemplate: 't', template: undefined, fields: { hp: 1 } })).toEqual([]);
-    expect(editableFields({ atlasTemplate: 'builtin:x', template: null, fields: { hp: 1 } })).toEqual([]);
+    expect(editableFields({ atlasTemplate: 'custom-1', template: undefined, fields: { hp: 1 } })).toEqual([]);
     expect(editableFields({ name: 'Goblin', hp: 7 })).toEqual([]);
+  });
+  it('offers every plain value of a built-in template\'s note', () => {
+    const generic = { atlasTemplate: 'builtin:generic-creature', template: undefined, fields: { name: 'Knight', image: 'a.webp', size: 'Tiny', senses: 'x', hp: 5, actions: [{ name: 'a' }], 'atlas-template': 'builtin:generic-creature', statblock: true } };
+    expect(editableFields(generic).map((field) => field.key)).toEqual(['size', 'senses', 'hp']);
+    expect(acceptedEdit(generic, 'size', 'Large')).toBe('Large');
+    expect(acceptedEdit(generic, 'actions', 'x')).toBeNull();
   });
   it('skips keys that are paths', () => {
     expect(editableFields(statblock(undefined, { 'a.b': 1, '__proto__x': 2, 'x[0]': 3 })).map((field) => field.key)).not.toContain('a.b');

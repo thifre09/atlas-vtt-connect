@@ -68,12 +68,14 @@ const NEVER_TYPES = new Set(['image', 'script']);
 /**
  * The values of `statblock` a player may change, in the note's order. Empty for anything but a template's stat block
  * whose template was read (while it is not, nothing is offered: it may hide fields). A built-in template's note has
- * no file template to read, so it offers nothing.
+ * no file to read and no player settings, so all its plain values are offered.
  */
 export function editableFields(statblock: unknown): SheetField[] {
   if (!isTemplatedStatblock(statblock)) return [];
   const { template, fields } = statblock;
-  if (!isObject(template)) return [];
+  // A built-in template's note has no file to read: Atlas gives no per-field settings for it, so every plain value is offered.
+  const builtin = statblock.atlasTemplate.startsWith('builtin:');
+  if (!isObject(template) && !builtin) return [];
   const known = declared(template);
   const out: SheetField[] = [];
   for (const [key, value] of Object.entries(fields)) {
@@ -107,5 +109,5 @@ export function acceptedEdit(statblock: unknown, key: unknown, value: unknown): 
 
 /** The statblock's own check that it is one a note can hold values for (for the writer). */
 export function isEditableStatblock(statblock: unknown): statblock is TemplatedStatblock {
-  return isTemplatedStatblock(statblock) && isObject(statblock.template);
+  return isTemplatedStatblock(statblock) && (isObject(statblock.template) || statblock.atlasTemplate.startsWith('builtin:'));
 }

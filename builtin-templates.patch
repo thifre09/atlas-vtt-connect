@@ -1,0 +1,49 @@
+diff --git a/packages/atlas-host/src/sheets/sheetEdit.ts b/packages/atlas-host/src/sheets/sheetEdit.ts
+index 1834356..8c460fc 100644
+--- a/packages/atlas-host/src/sheets/sheetEdit.ts
++++ b/packages/atlas-host/src/sheets/sheetEdit.ts
+@@ -68,12 +68,14 @@ const NEVER_TYPES = new Set(['image', 'script']);
+ /**
+  * The values of `statblock` a player may change, in the note's order. Empty for anything but a template's stat block
+  * whose template was read (while it is not, nothing is offered: it may hide fields). A built-in template's note has
+- * no file template to read, so it offers nothing.
++ * no file to read and no player settings, so all its plain values are offered.
+  */
+ export function editableFields(statblock: unknown): SheetField[] {
+   if (!isTemplatedStatblock(statblock)) return [];
+   const { template, fields } = statblock;
+-  if (!isObject(template)) return [];
++  // A built-in template's note has no file to read: Atlas gives no per-field settings for it, so every plain value is offered.
++  const builtin = statblock.atlasTemplate.startsWith('builtin:');
++  if (!isObject(template) && !builtin) return [];
+   const known = declared(template);
+   const out: SheetField[] = [];
+   for (const [key, value] of Object.entries(fields)) {
+@@ -107,5 +109,5 @@ export function acceptedEdit(statblock: unknown, key: unknown, value: unknown):
+ 
+ /** The statblock's own check that it is one a note can hold values for (for the writer). */
+ export function isEditableStatblock(statblock: unknown): statblock is TemplatedStatblock {
+-  return isTemplatedStatblock(statblock) && isObject(statblock.template);
++  return isTemplatedStatblock(statblock) && (isObject(statblock.template) || statblock.atlasTemplate.startsWith('builtin:'));
+ }
+diff --git a/tests/unit/online/sheetEdit.test.ts b/tests/unit/online/sheetEdit.test.ts
+index 4e71d9e..531c4f8 100644
+--- a/tests/unit/online/sheetEdit.test.ts
++++ b/tests/unit/online/sheetEdit.test.ts
+@@ -31,9 +31,15 @@ describe('editableFields', () => {
+   });
+   it('offers nothing without a read template or for another kind of stat block', () => {
+     expect(editableFields({ atlasTemplate: 't', template: undefined, fields: { hp: 1 } })).toEqual([]);
+-    expect(editableFields({ atlasTemplate: 'builtin:x', template: null, fields: { hp: 1 } })).toEqual([]);
++    expect(editableFields({ atlasTemplate: 'custom-1', template: undefined, fields: { hp: 1 } })).toEqual([]);
+     expect(editableFields({ name: 'Goblin', hp: 7 })).toEqual([]);
+   });
++  it('offers every plain value of a built-in template\'s note', () => {
++    const generic = { atlasTemplate: 'builtin:generic-creature', template: undefined, fields: { name: 'Knight', image: 'a.webp', size: 'Tiny', senses: 'x', hp: 5, actions: [{ name: 'a' }], 'atlas-template': 'builtin:generic-creature', statblock: true } };
++    expect(editableFields(generic).map((field) => field.key)).toEqual(['size', 'senses', 'hp']);
++    expect(acceptedEdit(generic, 'size', 'Large')).toBe('Large');
++    expect(acceptedEdit(generic, 'actions', 'x')).toBeNull();
++  });
+   it('skips keys that are paths', () => {
+     expect(editableFields(statblock(undefined, { 'a.b': 1, '__proto__x': 2, 'x[0]': 3 })).map((field) => field.key)).not.toContain('a.b');
+   });
