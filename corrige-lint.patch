@@ -1,0 +1,48 @@
+diff --git a/online-client/sheetView.mts b/online-client/sheetView.mts
+index f711246..c7e7747 100644
+--- a/online-client/sheetView.mts
++++ b/online-client/sheetView.mts
+@@ -6,7 +6,7 @@
+  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
+  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
+  */
+-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
++import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+ import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
+ import { iconElement } from './icons.mts';
+ import { sheetPicture } from './sheetImage.mts';
+@@ -346,7 +346,7 @@ export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image
+       add.type = 'button';
+       add.className = 'sheet-field-button';
+       add.textContent = `+ ${list.label}`;
+-      add.title = `Add an item to ${list.label} (${list.length} now)`;
++      add.setAttribute('aria-label', `Add an item to ${list.label} (${list.length} now)`);
+       add.addEventListener('click', () => { handlers.list(list.key, 'add'); });
+       adds.append(add);
+     }
+diff --git a/src/app/online/tools/SheetHost.ts b/src/app/online/tools/SheetHost.ts
+index dcfc83b..41d47b0 100644
+--- a/src/app/online/tools/SheetHost.ts
++++ b/src/app/online/tools/SheetHost.ts
+@@ -19,7 +19,7 @@ import type { SceneSession } from '../scene/sceneContracts';
+ import { admitted } from '../scene/slotAudience';
+ import type { SlotChange, SlotProjection } from '../scene/slotViews';
+ import { RateLimit } from '../rateLimit';
+-import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
++import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
+ import type { SheetRollExtras } from './DiceHost';
+ import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
+ import { acceptedEdit, editableFields, editableLists, imageEditable } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
+diff --git a/src/connect/settingTab.ts b/src/connect/settingTab.ts
+index 8b3121e..8d57a8a 100644
+--- a/src/connect/settingTab.ts
++++ b/src/connect/settingTab.ts
+@@ -207,7 +207,7 @@ export class ConnectSettingTab extends PluginSettingTab {
+       aliases: ['dm', 'gm', 'notes', 'secret', 'hidden', 'sheet'],
+       render: (setting) => {
+         setting.setClass(WRAP_CLASS).setClass(BELOW_CLASS).addText((text) => text
+-          .setPlaceholder('dm-notes, gm-notes')
++          .setPlaceholder('Secrets, notes')
+           .setValue(this.settings.get().dmOnlyProperties.join(', '))
+           .onChange((value) => this.settings.set({
+             dmOnlyProperties: value.split(',').map((key) => key.trim()).filter((key) => key.length > 0),

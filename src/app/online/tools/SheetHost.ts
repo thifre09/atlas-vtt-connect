@@ -19,7 +19,7 @@ import type { SceneSession } from '../scene/sceneContracts';
 import { admitted } from '../scene/slotAudience';
 import type { SlotChange, SlotProjection } from '../scene/slotViews';
 import { RateLimit } from '../rateLimit';
-import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
+import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
 import type { SheetRollExtras } from './DiceHost';
 import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
 import { acceptedEdit, editableFields, editableLists, imageEditable } from '../../../../packages/atlas-host/src/sheets/sheetEdit';

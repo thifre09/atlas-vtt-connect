@@ -6,7 +6,7 @@
  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
  */
-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
 import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
 import { iconElement } from './icons.mts';
 import { sheetPicture } from './sheetImage.mts';
@@ -346,7 +346,7 @@ export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image
       add.type = 'button';
       add.className = 'sheet-field-button';
       add.textContent = `+ ${list.label}`;
-      add.title = `Add an item to ${list.label} (${list.length} now)`;
+      add.setAttribute('aria-label', `Add an item to ${list.label} (${list.length} now)`);
       add.addEventListener('click', () => { handlers.list(list.key, 'add'); });
       adds.append(add);
     }

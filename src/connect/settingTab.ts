@@ -207,7 +207,7 @@ export class ConnectSettingTab extends PluginSettingTab {
       aliases: ['dm', 'gm', 'notes', 'secret', 'hidden', 'sheet'],
       render: (setting) => {
         setting.setClass(WRAP_CLASS).setClass(BELOW_CLASS).addText((text) => text
-          .setPlaceholder('dm-notes, gm-notes')
+          .setPlaceholder('Secrets, notes')
           .setValue(this.settings.get().dmOnlyProperties.join(', '))
           .onChange((value) => this.settings.set({
             dmOnlyProperties: value.split(',').map((key) => key.trim()).filter((key) => key.length > 0),
