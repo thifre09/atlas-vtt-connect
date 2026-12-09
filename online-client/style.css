@@ -762,5 +762,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .sheet-fields { margin-top: 12px; border-top: 1px solid color-mix(in oklch, currentColor 18%, transparent); padding-top: 8px; }
 .sheet-fields > summary { cursor: pointer; font-weight: 600; }
 .sheet-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; align-items: center; margin-top: 6px; }
-.sheet-field-input[type="text"], .sheet-field-input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
+textarea.sheet-field-input, .sheet-field-input[type="text"], .sheet-field-input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
 .sheet-field-input[type="checkbox"] { justify-self: start; }
+.sheet-field-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; }
+.sheet-field-adds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.sheet-field-button { cursor: pointer; }

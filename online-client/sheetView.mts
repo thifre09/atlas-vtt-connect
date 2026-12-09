@@ -6,9 +6,10 @@
  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
  */
-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
 import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
 import { iconElement } from './icons.mts';
+import { sheetPicture } from './sheetImage.mts';
 import { renderCard } from './cardView.mts';
 
 export interface SheetViewOptions {
@@ -23,6 +24,10 @@ export interface SheetViewOptions {
   onRoll(tokenId: string, roll: SheetRollRef): boolean;
   /** Asks the GM to change an editable value of the sheet of `tokenId`; false when it could not be sent. Without it values are not offered for editing. */
   onEdit?(tokenId: string, key: string, value: number | string | boolean): boolean;
+  /** Asks the GM to add an item to a list of the sheet of `tokenId`, or remove one. */
+  onList?(tokenId: string, key: string, op: 'add' | 'remove', index?: number): boolean;
+  /** Sends the GM a new picture for the sheet of `tokenId`. */
+  onImage?(tokenId: string, mime: 'image/webp' | 'image/jpeg', data: string): boolean;
   /** Whether this drawer's surface has the keyboard: inside Obsidian other panes' Escape must not close it. */
   active?: () => boolean;
   doc?: Document;
@@ -227,42 +232,88 @@ export class SheetView {
       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
     ) : []));
     const editor = entry && this.options.onEdit
-      ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false)
+      ? fieldsEditor(entry, body.ownerDocument, {
+        edit: (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false,
+        list: (key, op, index) => this.options.onList?.(entry.tokenId, key, op, index) ?? false,
+        image: (mime, data) => this.options.onImage?.(entry.tokenId, mime, data) ?? false,
+      })
       : null;
     if (editor) body.append(editor);
   }
 }
 
+export interface SheetEditHandlers {
+  edit: (key: string, value: number | string | boolean) => boolean;
+  list: (key: string, op: 'add' | 'remove', index?: number) => boolean;
+  image: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean;
+}
+
 /**
- * The values of a stat block the player may change, as inputs: a number, a short text or a tick. A value is sent when
+ * What a player may change of a stat block, as inputs: values (a number, a text or a tick), the items of its lists and its picture. A value is sent when
  * the input is left or Enter is pressed, and only when it changed; the GM decides, and the sheet that comes back is
  * what the GM's note holds now (a refused value shows as it was).
  */
-export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit: (key: string, value: number | string | boolean) => boolean): HTMLElement | null {
-  if (fields.length === 0) return null;
+export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image'>, doc: Document, handlers: SheetEditHandlers): HTMLElement | null {
+  const fields = entry.fields ?? [];
+  const lists = entry.lists ?? [];
+  if (fields.length === 0 && lists.length === 0 && !entry.image) return null;
+  const edit = (key: string, value: number | string | boolean): boolean => handlers.edit(key, value);
   const box = doc.createElement('details');
   box.className = 'sheet-fields';
   const summary = doc.createElement('summary');
-  summary.textContent = 'Edit values';
+  summary.textContent = 'Edit sheet';
   box.append(summary);
+  if (entry.image) box.append(pictureRow(doc, handlers.image));
+  // The innermost list a value is an item of, so each item gets a "Remove" row before its first value.
+  const seenItems = new Set<string>();
+  const listOf = (key: string): { list: SheetList; index: number } | null => {
+    let found: { list: SheetList; index: number } | null = null;
+    for (const list of lists) {
+      if (!key.startsWith(`${list.key}.`)) continue;
+      const index = Number(key.slice(list.key.length + 1).split('.')[0]);
+      if (Number.isInteger(index) && (!found || list.key.length > found.list.key.length)) found = { list, index };
+    }
+    return found;
+  };
   for (const field of fields) {
+    const item = listOf(field.key);
+    if (item && !seenItems.has(`${item.list.key}.${item.index}`)) {
+      seenItems.add(`${item.list.key}.${item.index}`);
+      const head = doc.createElement('div');
+      head.className = 'sheet-field-item';
+      const title = doc.createElement('span');
+      title.className = 'sheet-label';
+      title.textContent = `${item.list.label} › ${item.index + 1}`;
+      const remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.className = 'sheet-field-button';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => {
+        if (doc.defaultView?.confirm(`Remove ${item.list.label} ${item.index + 1}?`)) handlers.list(item.list.key, 'remove', item.index);
+      });
+      head.append(title, remove);
+      box.append(head);
+    }
     const row = doc.createElement('label');
     row.className = 'sheet-field';
     const name = doc.createElement('span');
     name.className = 'sheet-label';
     name.textContent = field.label;
-    const input = doc.createElement('input');
+    const multiline = field.kind === 'text' && (String(field.value).includes('\n') || String(field.value).length > 80);
+    const input = doc.createElement(multiline ? 'textarea' : 'input');
     input.className = 'sheet-field-input';
     input.setAttribute('aria-label', field.label);
-    if (field.kind === 'boolean') {
+    if (input instanceof HTMLInputElement && field.kind === 'boolean') {
       input.type = 'checkbox';
       input.checked = field.value === true;
       input.addEventListener('change', () => { edit(field.key, input.checked); });
     } else {
-      input.type = field.kind === 'number' ? 'number' : 'text';
-      if (field.kind === 'number') input.step = 'any';
+      if (input instanceof HTMLInputElement) {
+        input.type = field.kind === 'number' ? 'number' : 'text';
+        if (field.kind === 'number') input.step = 'any';
+      } else input.rows = Math.min(8, Math.max(3, String(field.value).split('\n').length + 1));
       input.value = String(field.value);
-      if (field.kind === 'text') input.maxLength = 500;
+      if (field.kind === 'text') input.maxLength = 2000;
       const commit = (): void => {
         if (input.value === String(field.value)) return;
         if (field.kind === 'number') {
@@ -275,15 +326,31 @@ export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit:
         } else edit(field.key, input.value);
       };
       input.addEventListener('change', commit);
-      input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          input.blur();
-        }
-      });
+      if (input instanceof HTMLInputElement) {
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            input.blur();
+          }
+        });
+      }
     }
     row.append(name, input);
     box.append(row);
+  }
+  if (lists.length > 0) {
+    const adds = doc.createElement('div');
+    adds.className = 'sheet-field-adds';
+    for (const list of lists) {
+      const add = doc.createElement('button');
+      add.type = 'button';
+      add.className = 'sheet-field-button';
+      add.textContent = `+ ${list.label}`;
+      add.title = `Add an item to ${list.label} (${list.length} now)`;
+      add.addEventListener('click', () => { handlers.list(list.key, 'add'); });
+      adds.append(add);
+    }
+    box.append(adds);
   }
   return box;
 }
@@ -390,4 +457,30 @@ export function sheetContent(entry: TokenSheet, doc: Document, roll: RollMaker, 
     });
   });
   return parts;
+}
+
+/** The row to pick a new picture for the sheet: shrunk here, sent to the GM, who keeps it if it is what it says. */
+function pictureRow(doc: Document, send: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean): HTMLElement {
+  const row = doc.createElement('label');
+  row.className = 'sheet-field';
+  const name = doc.createElement('span');
+  name.className = 'sheet-label';
+  name.textContent = 'Picture';
+  const input = doc.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  input.setAttribute('aria-label', 'Picture');
+  const status = doc.createElement('span');
+  status.className = 'sheet-label';
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    status.textContent = 'Sending…';
+    void sheetPicture(file).then((picture) => {
+      status.textContent = picture && send(picture.mime, picture.data) ? 'Sent' : 'Could not send this picture';
+      input.value = '';
+    });
+  });
+  row.append(name, input, status);
+  return row;
 }

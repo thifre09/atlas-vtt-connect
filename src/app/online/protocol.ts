@@ -10,7 +10,7 @@ import {
 } from './scene/sceneValidation';
 import type { BoardCamera, BoardCutscene, BoardExtras } from './scene/boardTypes';
 import { isBoardCamera, isBoardCutscene, isBoardExtras, isBoardPart, isCutsceneKeyName, isCutsceneRunId, isCutscenePose } from './scene/boardValidation';
-import { ADVANTAGE_SIDES, isSheetEditValue, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
+import { ADVANTAGE_SIDES, IMAGE_LIMITS, SHEET_IMAGE_TYPES, isSheetEditValue, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
 import { isPingPoint } from './tools/pings';
 import { isArPose, type ArPose } from './tools/arViews';
 import { isArTable, type ArSurvey } from './tools/arTable';
@@ -130,6 +130,10 @@ export type ControlMessage =
   | { v: 1; type: 'sheet-roll'; tokenId: string; roll: SheetRollRef }
   /** Player to GM: a new value for one editable field of their own sheet (`sheetEdit.ts`); the GM judges it again and writes it to the note. */
   | { v: 1; type: 'sheet-edit'; tokenId: string; key: string; value: number | string | boolean }
+  /** Player to GM: add an item to a list of their own sheet, or remove one (`index`). */
+  | { v: 1; type: 'sheet-list'; tokenId: string; key: string; op: 'add' | 'remove'; index?: number }
+  /** Player to GM: a new picture for their own sheet, small and as base64 (the GM checks what it is before it is kept). */
+  | { v: 1; type: 'sheet-image'; tokenId: string; mime: (typeof SHEET_IMAGE_TYPES)[number]; data: string }
   /** A ping at a world point of `sceneId`. Players send it without `from`; the GM relays it with `from` and the colour. */
   | { v: 1; type: 'map-ping'; sceneId: string; x: number; y: number; from?: string; color?: string }
   /**
@@ -189,7 +193,7 @@ type Vec3 = { x: number; y: number; z: number };
 
 /** What an admitted player may send besides `ping`, `pong` and `bye`; the GM drops every other type from a player. */
 export const PLAYER_MESSAGE_TYPES: ReadonlySet<ControlMessage['type']> = new Set<ControlMessage['type']>([
-  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
+  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'sheet-list', 'sheet-image', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
 ]);
 
 export type Decoded =
@@ -253,7 +257,11 @@ const VALIDATORS: Record<ControlMessage['type'], (m: Fields) => boolean> = {
     && (m.size === undefined || (isNumber(m.size) && m.size >= 8 && m.size <= 100)),
   'token-sheets': (m) => isTokenSheets(m.entries),
   'sheet-roll': (m) => isSceneId(m.tokenId) && isSheetRollRef(m.roll),
-  'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 64 && isSheetEditValue(m.value),
+  'sheet-list': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128
+    && (m.op === 'add' || m.op === 'remove') && (m.index === undefined || (typeof m.index === 'number' && Number.isInteger(m.index) && m.index >= 0 && m.index < 1000)),
+  'sheet-image': (m) => isSceneId(m.tokenId) && SHEET_IMAGE_TYPES.some((mime) => mime === m.mime)
+    && typeof m.data === 'string' && m.data.length > 0 && m.data.length <= IMAGE_LIMITS.encoded && /^[A-Za-z0-9+/]+={0,2}$/.test(m.data),
+  'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128 && isSheetEditValue(m.value),
   'map-template': (m) => isSceneId(m.sceneId) && [m.add, m.remove, m.clear].filter((part) => part !== undefined).length === 1
     && (m.add === undefined || (typeof m.add === 'object' && m.add !== null && isTemplateDraft(m.add)))
     && (m.remove === undefined || isTemplateId(m.remove)) && (m.clear === undefined || m.clear === true),

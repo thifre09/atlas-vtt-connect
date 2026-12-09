@@ -265,6 +265,20 @@ export class PlayerSession {
     return true;
   }
 
+  /** Asks the GM to add an item to a list of the player's own sheet, or remove one; false when it cannot go. */
+  sendSheetList(tokenId: string, key: string, op: 'add' | 'remove', index?: number): boolean {
+    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
+    this.link.send('control', encodeControl({ v: 1, type: 'sheet-list', tokenId, key, op, ...(index === undefined ? {} : { index }) }));
+    return true;
+  }
+
+  /** Sends the GM a new picture for the player's own sheet (small, as base64); false when it cannot go. */
+  sendSheetImage(tokenId: string, mime: 'image/webp' | 'image/png' | 'image/jpeg', data: string): boolean {
+    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
+    this.link.send('control', encodeControl({ v: 1, type: 'sheet-image', tokenId, mime, data }));
+    return true;
+  }
+
   /** Sends new points of this player's laser for the scene they have; false when it cannot go. */
   sendLaser(points: readonly ScenePoint[], lifted: boolean, dt?: readonly number[], color?: string, size?: number): boolean {
     const scene = this.inbox.scene;

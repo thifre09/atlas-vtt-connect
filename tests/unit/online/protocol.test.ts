@@ -116,7 +116,7 @@ describe('online protocol', () => {
   });
 
   it('names what players may send: a resync, a token move, a dice roll, a laser, a roll from their sheet, a change to a value of it, a ping, a template, a pin they open, the 3D board and their phone in AR and its survey of the table', () => {
-    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-roll', 'token-move']);
+    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-image', 'sheet-list', 'sheet-roll', 'token-move']);
   });
 
   describe('sheet-edit', () => {
@@ -126,9 +126,30 @@ describe('online protocol', () => {
       for (const value of [12, 'text', true]) expect(decode({ ...ok, value }).kind).toBe('message');
     });
     it('refuses a value that is no plain one, an empty or long key, and a bad token', () => {
-      for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(65) }, { ...ok, tokenId: 5 }]) {
+      for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(129) }, { ...ok, tokenId: 5 }]) {
         expect(decode(bad).kind).not.toBe('message');
       }
+    });
+  });
+
+  describe('sheet-list and sheet-image', () => {
+    const decode = (message: unknown): { kind: string } => decodeControl(JSON.stringify(message));
+    it('accepts adding an item, removing one, and a small picture', () => {
+      expect(decode({ v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'add' }).kind).toBe('message');
+      expect(decode({ v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: 2 }).kind).toBe('message');
+      expect(decode({ v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/webp', data: 'UklGRg==' }).kind).toBe('message');
+    });
+    it('refuses another operation, a bad index, another type of file or data that is not base64', () => {
+      for (const bad of [
+        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'clear' },
+        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: -1 },
+        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: 1.5 },
+        { v: 1, type: 'sheet-list', tokenId: 't1', key: '', op: 'add' },
+        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/svg+xml', data: 'UklGRg==' },
+        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: 'not base64!' },
+        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: 'A'.repeat(190_001) },
+        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: '' },
+      ]) expect(decode(bad).kind).not.toBe('message');
     });
   });
 

@@ -43,6 +43,10 @@ export interface OnlineSettings {
   table: StoredTable | null;
   /** Whether players may change the values of their own sheets (the properties of their token's stat block note, where its template allows). */
   playersEditSheets: boolean;
+  /** Whether players may send a new picture for their sheets (kept in the vault, set as the note's `image`). */
+  playersEditImages: boolean;
+  /** Note properties players never get to edit (nor see offered), at any depth: the GM's own notes in a sheet. */
+  dmOnlyProperties: string[];
   /** Note properties that shared notes keep (all others are stripped; `atlas-share` always). */
   shareableProperties: string[];
 }
@@ -59,6 +63,8 @@ export const DEFAULT_ONLINE_SETTINGS: OnlineSettings = {
   keepImages: true,
   table: null,
   playersEditSheets: true,
+  playersEditImages: true,
+  dmOnlyProperties: ['dm-notes', 'gm-notes'],
   shareableProperties: ['tags', 'aliases'],
 };
 
@@ -123,6 +129,11 @@ export function resolveOnlineSettings(stored: unknown): OnlineSettings {
     keepImages: source.keepImages !== false,
     table: validStoredTable(source.table),
     playersEditSheets: source.playersEditSheets !== false,
+    playersEditImages: source.playersEditImages !== false,
+    dmOnlyProperties: Array.isArray(source.dmOnlyProperties)
+      ? source.dmOnlyProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
+        .map((key) => key.trim()).slice(0, 50)
+      : [...defaults.dmOnlyProperties],
     shareableProperties: Array.isArray(source.shareableProperties)
       ? source.shareableProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
         .map((key) => key.trim()).slice(0, 50)

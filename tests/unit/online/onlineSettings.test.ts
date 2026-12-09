@@ -54,6 +54,8 @@ describe('online settings', () => {
       keepImages: true,
       table: null,
       playersEditSheets: true,
+      playersEditImages: true,
+      dmOnlyProperties: ['dm-notes', 'gm-notes'],
       shareableProperties: ['tags', 'aliases'],
     });
   });
@@ -62,6 +64,12 @@ describe('online settings', () => {
     expect(resolveOnlineSettings({}).playersEditSheets).toBe(true);
     expect(resolveOnlineSettings({ playersEditSheets: false }).playersEditSheets).toBe(false);
     expect(resolveOnlineSettings({ playersEditSheets: 'no' }).playersEditSheets).toBe(true);
+  });
+
+  it('keeps the DM-only properties it can read and falls back to the defaults', () => {
+    expect(resolveOnlineSettings({ dmOnlyProperties: [' secrets ', '', 4, 'x'.repeat(65)] }).dmOnlyProperties).toEqual(['secrets']);
+    expect(resolveOnlineSettings({ dmOnlyProperties: [] }).dmOnlyProperties).toEqual([]);
+    expect(resolveOnlineSettings({ dmOnlyProperties: 'x' }).dmOnlyProperties).toEqual(['dm-notes', 'gm-notes']);
   });
 
   it('logs online play events only when the stored switch is exactly true', () => {

@@ -6,11 +6,12 @@
 import { TFile, type App, type EventRef } from 'obsidian';
 import type { Character } from '@atlas-vtt/api-types';
 import type { StatblockSource } from '../app/online/atlas/toolParts';
+import { changeList, setFieldValue } from '../../packages/atlas-host/src/sheets/sheetEdit';
 import { linkedCreatures, notePath } from '../../packages/atlas-host/src/sheets/linkedCreature';
 import { templateHidesFields } from '../../packages/atlas-host/src/sheets/templateSheets';
 import { captureCard, cardKey, cardKeyParts, StatblockCards } from './statblockCards';
 
-export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean } = {}): StatblockSource {
+export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean; dmOnly?: () => readonly string[]; imagesAllowed?: () => boolean } = {}): StatblockSource {
   const listeners = new Set<() => void>();
   const notify = (): void => listeners.forEach((listener) => listener());
   const cards = new StatblockCards((key) => {
@@ -26,15 +27,40 @@ export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boo
   });
   return {
     ...(options.editsAllowed ? { editsAllowed: options.editsAllowed } : {}),
+    ...(options.dmOnly ? { dmOnly: options.dmOnly } : {}),
+    ...(options.imagesAllowed ? { imagesAllowed: options.imagesAllowed } : {}),
+    async changeList(path: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean> {
+      const file = app.vault.getAbstractFileByPath(notePath(path));
+      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
+      let applied = false;
+      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        applied = changeList(frontmatter, key, op, index);
+      });
+      return applied;
+    },
+    async saveImage(path: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean> {
+      const file = app.vault.getAbstractFileByPath(notePath(path));
+      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
+      const folder = 'atlas-vtt/assets/player-uploads';
+      if (!await app.vault.adapter.exists(folder)) await app.vault.adapter.mkdir(folder);
+      const stem = file.basename.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'sheet';
+      const target = `${folder}/${stem}_${Date.now().toString(36)}.${extension}`;
+      const copy = new Uint8Array(bytes);
+      await app.vault.createBinary(target, copy.buffer);
+      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        frontmatter.image = target;
+      });
+      return true;
+    },
     async write(path: string, key: string, value: number | string | boolean): Promise<boolean> {
       const file = app.vault.getAbstractFileByPath(notePath(path));
       // Only a note that is a template's stat block, only one plain property: never a link, an image or the template itself.
       if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
+      let applied = false;
       await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        frontmatter[key] = value;
+        applied = setFieldValue(frontmatter, key, value);
       });
-      return true;
+      return applied;
     },
     read(token: Character): unknown {
       return linked.read(token);

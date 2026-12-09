@@ -69,7 +69,7 @@ export class ConnectSettingTab extends PluginSettingTab {
   private rows(): SettingRow[] {
     const notice = this.sharingNotice();
     return [
-      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.tableKeyRow(),
+      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.sheetImageRow(), this.dmOnlyRow(), this.tableKeyRow(),
       ...(notice ? [this.sharingRow(notice)] : []), this.propertiesRow(), this.imagesRow(), this.logRow(),
     ];
   }
@@ -183,6 +183,35 @@ export class ConnectSettingTab extends PluginSettingTab {
         setting.addToggle((toggle) => toggle
           .setValue(this.settings.get().playersEditSheets)
           .onChange((playersEditSheets) => this.settings.set({ playersEditSheets })));
+      },
+    };
+  }
+
+  private sheetImageRow(): SettingRow {
+    return {
+      name: 'Players change sheet pictures',
+      desc: 'Players can send a small picture (PNG, JPEG or WebP, shrunk on their side) for the sheet of a token they control. It is kept in atlas-vtt/assets/player-uploads and set as the note\'s image property; the token on the map does not change. Needs "Players edit their sheets".',
+      aliases: ['image', 'picture', 'avatar', 'portrait', 'upload', 'sheet'],
+      render: (setting) => {
+        setting.addToggle((toggle) => toggle
+          .setValue(this.settings.get().playersEditImages)
+          .onChange((playersEditImages) => this.settings.set({ playersEditImages })));
+      },
+    };
+  }
+
+  private dmOnlyRow(): SettingRow {
+    return {
+      name: 'DM-only properties',
+      desc: 'Note properties players can never edit on a sheet (comma separated; "DM notes", dm-notes and dm_notes count as the same). A property listed here and everything inside it stays out of the edit list.',
+      aliases: ['dm', 'gm', 'notes', 'secret', 'hidden', 'sheet'],
+      render: (setting) => {
+        setting.setClass(WRAP_CLASS).setClass(BELOW_CLASS).addText((text) => text
+          .setPlaceholder('dm-notes, gm-notes')
+          .setValue(this.settings.get().dmOnlyProperties.join(', '))
+          .onChange((value) => this.settings.set({
+            dmOnlyProperties: value.split(',').map((key) => key.trim()).filter((key) => key.length > 0),
+          })));
       },
     };
   }

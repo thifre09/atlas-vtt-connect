@@ -87,16 +87,29 @@ export interface PlayerSheet {
 
 export const FIELD_LIMITS = {
   /** Editable values per token in one sheets message. */
-  perToken: 40,
-  key: 64,
-  label: 60,
+  perToken: 150,
+  key: 128,
+  label: 120,
   /** Characters of a text value. */
-  text: 500,
+  text: 2000,
   /** Numbers stay within this, either way. */
   number: 1e9,
 } as const;
 
 export type FieldKind = 'number' | 'text' | 'boolean';
+
+/** The most items a list of a sheet may grow to, and the most lists one sheet offers. */
+export const LIST_LIMITS = { items: 60, perToken: 30 } as const;
+/** The largest picture a player may send for their sheet (bytes), and its text form in a message. */
+export const IMAGE_LIMITS = { bytes: 140_000, encoded: 190_000 } as const;
+export const SHEET_IMAGE_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const;
+
+/** A list of the stat block the player may add items to or remove them from, as it is now. */
+export interface SheetList {
+  key: string;
+  label: string;
+  length: number;
+}
 
 /** One value of a stat block the player may change, as it is now (`sheetEdit.ts`). */
 export interface SheetField {
@@ -118,6 +131,10 @@ export interface TokenSheet {
   card?: SheetCard;
   /** The values of the stat block this player may change; absent where they may change none. */
   fields?: SheetField[];
+  /** The lists of the stat block this player may add items to or remove them from. */
+  lists?: SheetList[];
+  /** Whether the player may send a new picture for the stat block. */
+  image?: boolean;
 }
 
 /** A roll with advantage or disadvantage: Atlas's dice set rule for that side decides what it does (`diceAdvantage`). */
@@ -526,12 +543,21 @@ export function isSheetFields(value: unknown): value is SheetField[] {
     && isSheetEditValue(field.value));
 }
 
+/** A list of lists as a sheets message carries them. */
+export function isSheetLists(value: unknown): value is SheetList[] {
+  return Array.isArray(value) && value.length <= LIST_LIMITS.perToken && value.every((list) => isObject(list)
+    && typeof list.key === 'string' && list.key.length > 0 && list.key.length <= FIELD_LIMITS.key
+    && typeof list.label === 'string' && list.label.length <= FIELD_LIMITS.label
+    && typeof list.length === 'number' && Number.isInteger(list.length) && list.length >= 0 && list.length <= LIST_LIMITS.items);
+}
+
 export function isTokenSheets(value: unknown): value is TokenSheet[] {
   return Array.isArray(value) && value.length <= SHEET_LIMITS.tokens && value.every((entry) => isObject(entry)
     && isText(entry.tokenId, 128) && entry.tokenId.length > 0 && isTextOrNull(entry.name, SHEET_LIMITS.name)
     && Array.isArray(entry.resources) && entry.resources.length <= SHEET_LIMITS.resources && entry.resources.every(isSheetResource)
     && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card))
-    && (entry.fields === undefined || isSheetFields(entry.fields)));
+    && (entry.fields === undefined || isSheetFields(entry.fields)) && (entry.lists === undefined || isSheetLists(entry.lists))
+    && (entry.image === undefined || typeof entry.image === 'boolean'));
 }
 
 /** A resource colour as a sheet may carry it. */

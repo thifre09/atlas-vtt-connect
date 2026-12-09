@@ -1,0 +1,1327 @@
+diff --git a/manifest.json b/manifest.json
+index a5610f3..d28a3aa 100644
+--- a/manifest.json
++++ b/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "id": "atlas-vtt-connect",
+   "name": "Connect for Atlas VTT",
+-  "version": "0.15.3",
++  "version": "0.15.4",
+   "minAppVersion": "1.8.7",
+   "description": "Community build of Connect, not made, endorsed or supported by Atlas VTT, Atlas Online or the original author. Online play: host sessions, let players join from a web page or a tab, and share notes and maps. Needs Atlas VTT 0.15 or later.",
+   "author": "Bento's Grimoire of Things",
+diff --git a/online-client/main.mts b/online-client/main.mts
+index 4ab0644..223d0cf 100644
+--- a/online-client/main.mts
++++ b/online-client/main.mts
+@@ -216,6 +216,8 @@ const sheets = new SheetView({
+   closeButton: element('sheet-close'), toggleButton: element('sheet-button'),
+   onRoll: (tokenId, roll) => session?.sendSheetRoll(tokenId, roll) ?? false,
+   onEdit: (tokenId, key, value) => session?.sendSheetEdit(tokenId, key, value) ?? false,
++  onList: (tokenId, key, op, index) => session?.sendSheetList(tokenId, key, op, index) ?? false,
++  onImage: (tokenId, mime, data) => session?.sendSheetImage(tokenId, mime, data) ?? false,
+ });
+ const diceLog = new DiceLogView({
+   panel: element('dice-log'), list: element('dice-log-list'), empty: element('dice-log-empty'),
+diff --git a/online-client/sheetImage.mts b/online-client/sheetImage.mts
+new file mode 100644
+index 0000000..abb3bf6
+--- /dev/null
++++ b/online-client/sheetImage.mts
+@@ -0,0 +1,54 @@
++// online-client/sheetImage.mts
++/**
++ * A picture a player picks for their sheet, made small enough to send in one message: its longest side cut to 384
++ * pixels and saved as WebP (JPEG where the browser cannot), smaller still until it fits. Taken in the player's window;
++ * the GM's side checks again what it really is.
++ */
++import { IMAGE_LIMITS } from '../packages/atlas-host/src/sheets/sheets';
++
++const LONGEST_SIDE = 384;
++const QUALITIES = [0.85, 0.7, 0.5];
++
++export interface SheetPicture {
++  mime: 'image/webp' | 'image/jpeg';
++  /** Base64 of the picture. */
++  data: string;
++}
++
++function base64(bytes: Uint8Array): string {
++  let text = '';
++  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
++  return btoa(text);
++}
++
++/** The picture in `file` as something small to send; null when it cannot be read as an image or not made small enough. */
++export async function sheetPicture(file: File): Promise<SheetPicture | null> {
++  let bitmap: ImageBitmap;
++  try {
++    bitmap = await createImageBitmap(file);
++  } catch {
++    return null;
++  }
++  try {
++    for (let side = LONGEST_SIDE; side >= 96; side = Math.floor(side / 1.5)) {
++      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
++      const width = Math.max(1, Math.round(bitmap.width * scale));
++      const height = Math.max(1, Math.round(bitmap.height * scale));
++      const canvas = new OffscreenCanvas(width, height);
++      const context = canvas.getContext('2d');
++      if (!context) return null;
++      context.drawImage(bitmap, 0, 0, width, height);
++      for (const type of ['image/webp', 'image/jpeg'] as const) {
++        for (const quality of QUALITIES) {
++          const blob = await canvas.convertToBlob({ type, quality });
++          // A browser that cannot save WebP saves a PNG instead: that is not what was asked for, so the next type is tried.
++          if (blob.type !== type || blob.size === 0 || blob.size > IMAGE_LIMITS.bytes - 5000) continue;
++          return { mime: type, data: base64(new Uint8Array(await blob.arrayBuffer())) };
++        }
++      }
++    }
++    return null;
++  } finally {
++    bitmap.close();
++  }
++}
+diff --git a/online-client/sheetView.mts b/online-client/sheetView.mts
+index 732c5ed..f711246 100644
+--- a/online-client/sheetView.mts
++++ b/online-client/sheetView.mts
+@@ -6,9 +6,10 @@
+  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
+  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
+  */
+-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
++import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+ import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
+ import { iconElement } from './icons.mts';
++import { sheetPicture } from './sheetImage.mts';
+ import { renderCard } from './cardView.mts';
+ 
+ export interface SheetViewOptions {
+@@ -23,6 +24,10 @@ export interface SheetViewOptions {
+   onRoll(tokenId: string, roll: SheetRollRef): boolean;
+   /** Asks the GM to change an editable value of the sheet of `tokenId`; false when it could not be sent. Without it values are not offered for editing. */
+   onEdit?(tokenId: string, key: string, value: number | string | boolean): boolean;
++  /** Asks the GM to add an item to a list of the sheet of `tokenId`, or remove one. */
++  onList?(tokenId: string, key: string, op: 'add' | 'remove', index?: number): boolean;
++  /** Sends the GM a new picture for the sheet of `tokenId`. */
++  onImage?(tokenId: string, mime: 'image/webp' | 'image/jpeg', data: string): boolean;
+   /** Whether this drawer's surface has the keyboard: inside Obsidian other panes' Escape must not close it. */
+   active?: () => boolean;
+   doc?: Document;
+@@ -227,42 +232,88 @@ export class SheetView {
+       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
+     ) : []));
+     const editor = entry && this.options.onEdit
+-      ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false)
++      ? fieldsEditor(entry, body.ownerDocument, {
++        edit: (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false,
++        list: (key, op, index) => this.options.onList?.(entry.tokenId, key, op, index) ?? false,
++        image: (mime, data) => this.options.onImage?.(entry.tokenId, mime, data) ?? false,
++      })
+       : null;
+     if (editor) body.append(editor);
+   }
+ }
+ 
++export interface SheetEditHandlers {
++  edit: (key: string, value: number | string | boolean) => boolean;
++  list: (key: string, op: 'add' | 'remove', index?: number) => boolean;
++  image: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean;
++}
++
+ /**
+- * The values of a stat block the player may change, as inputs: a number, a short text or a tick. A value is sent when
++ * What a player may change of a stat block, as inputs: values (a number, a text or a tick), the items of its lists and its picture. A value is sent when
+  * the input is left or Enter is pressed, and only when it changed; the GM decides, and the sheet that comes back is
+  * what the GM's note holds now (a refused value shows as it was).
+  */
+-export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit: (key: string, value: number | string | boolean) => boolean): HTMLElement | null {
+-  if (fields.length === 0) return null;
++export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image'>, doc: Document, handlers: SheetEditHandlers): HTMLElement | null {
++  const fields = entry.fields ?? [];
++  const lists = entry.lists ?? [];
++  if (fields.length === 0 && lists.length === 0 && !entry.image) return null;
++  const edit = (key: string, value: number | string | boolean): boolean => handlers.edit(key, value);
+   const box = doc.createElement('details');
+   box.className = 'sheet-fields';
+   const summary = doc.createElement('summary');
+-  summary.textContent = 'Edit values';
++  summary.textContent = 'Edit sheet';
+   box.append(summary);
++  if (entry.image) box.append(pictureRow(doc, handlers.image));
++  // The innermost list a value is an item of, so each item gets a "Remove" row before its first value.
++  const seenItems = new Set<string>();
++  const listOf = (key: string): { list: SheetList; index: number } | null => {
++    let found: { list: SheetList; index: number } | null = null;
++    for (const list of lists) {
++      if (!key.startsWith(`${list.key}.`)) continue;
++      const index = Number(key.slice(list.key.length + 1).split('.')[0]);
++      if (Number.isInteger(index) && (!found || list.key.length > found.list.key.length)) found = { list, index };
++    }
++    return found;
++  };
+   for (const field of fields) {
++    const item = listOf(field.key);
++    if (item && !seenItems.has(`${item.list.key}.${item.index}`)) {
++      seenItems.add(`${item.list.key}.${item.index}`);
++      const head = doc.createElement('div');
++      head.className = 'sheet-field-item';
++      const title = doc.createElement('span');
++      title.className = 'sheet-label';
++      title.textContent = `${item.list.label} › ${item.index + 1}`;
++      const remove = doc.createElement('button');
++      remove.type = 'button';
++      remove.className = 'sheet-field-button';
++      remove.textContent = 'Remove';
++      remove.addEventListener('click', () => {
++        if (doc.defaultView?.confirm(`Remove ${item.list.label} ${item.index + 1}?`)) handlers.list(item.list.key, 'remove', item.index);
++      });
++      head.append(title, remove);
++      box.append(head);
++    }
+     const row = doc.createElement('label');
+     row.className = 'sheet-field';
+     const name = doc.createElement('span');
+     name.className = 'sheet-label';
+     name.textContent = field.label;
+-    const input = doc.createElement('input');
++    const multiline = field.kind === 'text' && (String(field.value).includes('\n') || String(field.value).length > 80);
++    const input = doc.createElement(multiline ? 'textarea' : 'input');
+     input.className = 'sheet-field-input';
+     input.setAttribute('aria-label', field.label);
+-    if (field.kind === 'boolean') {
++    if (input instanceof HTMLInputElement && field.kind === 'boolean') {
+       input.type = 'checkbox';
+       input.checked = field.value === true;
+       input.addEventListener('change', () => { edit(field.key, input.checked); });
+     } else {
+-      input.type = field.kind === 'number' ? 'number' : 'text';
+-      if (field.kind === 'number') input.step = 'any';
++      if (input instanceof HTMLInputElement) {
++        input.type = field.kind === 'number' ? 'number' : 'text';
++        if (field.kind === 'number') input.step = 'any';
++      } else input.rows = Math.min(8, Math.max(3, String(field.value).split('\n').length + 1));
+       input.value = String(field.value);
+-      if (field.kind === 'text') input.maxLength = 500;
++      if (field.kind === 'text') input.maxLength = 2000;
+       const commit = (): void => {
+         if (input.value === String(field.value)) return;
+         if (field.kind === 'number') {
+@@ -275,16 +326,32 @@ export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit:
+         } else edit(field.key, input.value);
+       };
+       input.addEventListener('change', commit);
+-      input.addEventListener('keydown', (event) => {
+-        if (event.key === 'Enter') {
+-          event.preventDefault();
+-          input.blur();
+-        }
+-      });
++      if (input instanceof HTMLInputElement) {
++        input.addEventListener('keydown', (event) => {
++          if (event.key === 'Enter') {
++            event.preventDefault();
++            input.blur();
++          }
++        });
++      }
+     }
+     row.append(name, input);
+     box.append(row);
+   }
++  if (lists.length > 0) {
++    const adds = doc.createElement('div');
++    adds.className = 'sheet-field-adds';
++    for (const list of lists) {
++      const add = doc.createElement('button');
++      add.type = 'button';
++      add.className = 'sheet-field-button';
++      add.textContent = `+ ${list.label}`;
++      add.title = `Add an item to ${list.label} (${list.length} now)`;
++      add.addEventListener('click', () => { handlers.list(list.key, 'add'); });
++      adds.append(add);
++    }
++    box.append(adds);
++  }
+   return box;
+ }
+ 
+@@ -391,3 +458,29 @@ export function sheetContent(entry: TokenSheet, doc: Document, roll: RollMaker,
+   });
+   return parts;
+ }
++
++/** The row to pick a new picture for the sheet: shrunk here, sent to the GM, who keeps it if it is what it says. */
++function pictureRow(doc: Document, send: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean): HTMLElement {
++  const row = doc.createElement('label');
++  row.className = 'sheet-field';
++  const name = doc.createElement('span');
++  name.className = 'sheet-label';
++  name.textContent = 'Picture';
++  const input = doc.createElement('input');
++  input.type = 'file';
++  input.accept = 'image/png,image/jpeg,image/webp,image/gif';
++  input.setAttribute('aria-label', 'Picture');
++  const status = doc.createElement('span');
++  status.className = 'sheet-label';
++  input.addEventListener('change', () => {
++    const file = input.files?.[0];
++    if (!file) return;
++    status.textContent = 'Sending…';
++    void sheetPicture(file).then((picture) => {
++      status.textContent = picture && send(picture.mime, picture.data) ? 'Sent' : 'Could not send this picture';
++      input.value = '';
++    });
++  });
++  row.append(name, input, status);
++  return row;
++}
+diff --git a/online-client/style.css b/online-client/style.css
+index 35fdf03..9c3d2ab 100644
+--- a/online-client/style.css
++++ b/online-client/style.css
+@@ -762,5 +762,8 @@ button:disabled { opacity: 0.5; cursor: default; }
+ .sheet-fields { margin-top: 12px; border-top: 1px solid color-mix(in oklch, currentColor 18%, transparent); padding-top: 8px; }
+ .sheet-fields > summary { cursor: pointer; font-weight: 600; }
+ .sheet-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; align-items: center; margin-top: 6px; }
+-.sheet-field-input[type="text"], .sheet-field-input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
++textarea.sheet-field-input, .sheet-field-input[type="text"], .sheet-field-input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
+ .sheet-field-input[type="checkbox"] { justify-self: start; }
++.sheet-field-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; }
++.sheet-field-adds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
++.sheet-field-button { cursor: pointer; }
+diff --git a/packages/atlas-host/src/sheets/sheetEdit.ts b/packages/atlas-host/src/sheets/sheetEdit.ts
+index 8c460fc..7c66bb7 100644
+--- a/packages/atlas-host/src/sheets/sheetEdit.ts
++++ b/packages/atlas-host/src/sheets/sheetEdit.ts
+@@ -1,29 +1,33 @@
+ /**
+  * Which values of a stat block a player may change from their sheet, and whether an edit they ask for is one of them.
+  *
+- * Only a stat block made with an Atlas template (`atlas-template` in its note) can be edited: its values are the
+- * note's properties, which the GM's Obsidian can write. A Fantasy Statblocks creature lives in that plugin's data and
+- * a built-in template's values in Atlas's code, so they are never offered.
++ * Only a stat block made with an Atlas template (`atlas-template` in its note, a template file or a built-in one) can
++ * be edited: its values are the note's properties, which the GM's Obsidian can write. A Fantasy Statblocks creature
++ * lives in that plugin's data, so it is never offered.
+  *
+- * What is offered is decided here, on the GM's copy, and an edit is judged again by the same list when it arrives:
+- * the player names a key and a value, never a place to write. A field the template hides from players or sets to
+- * `read` (Atlas 0.9's `players`) is never offered; a reserved key (images, links, template id…) never is; only plain
+- * values (a number, a short text, yes/no) are, never lists or records.
++ * Every plain value of the note is offered (a number, a text, yes/no), at any depth: `hp`, `actions.0.name`. A value
++ * is named by its path (`actions.0.name`); what the player sends is that path and a value, never a place to write,
++ * and the GM's copy judges it again by the same list. Never offered: the note's structural keys (template id, links,
++ * images), a field the template hides from players or sets to `read` (Atlas 0.9's `players`), and anything under a
++ * property the GM listed as DM-only (any property of that name, at any depth). List items cannot be added or removed.
+  */
+-import { FIELD_LIMITS, type FieldKind, type SheetField } from './sheets';
++import { FIELD_LIMITS, LIST_LIMITS, type FieldKind, type SheetField, type SheetList } from './sheets';
+ import { isTemplatedStatblock, type TemplatedStatblock } from './templateSheets';
+ 
+-export { FIELD_LIMITS, isSheetEditValue, isSheetFields, type FieldKind, type SheetField } from './sheets';
++export { FIELD_LIMITS, isSheetEditValue, isSheetFields, type FieldKind, type SheetField, type SheetList } from './sheets';
+ 
+ type Rec = Record<string, unknown>;
+ const isObject = (value: unknown): value is Rec => typeof value === 'object' && value !== null && !Array.isArray(value);
+ 
+-/** Keys that are never a player's to change (the stat block's links, images and housekeeping). */
++/** Keys that are never a player's to change (the stat block's links, images and housekeeping), at any depth. */
+ const RESERVED = new Set(['image', 'token-image', 'token', 'statblock', 'statblock-link', 'layout', 'path', 'extends', 'bestiary', 'note',
+   'columns', 'mtime', 'monster', 'creature', 'aliases', 'cssclasses', 'cssclass', 'player', 'position', 'atlas-type', 'atlas-template', 'tags',
+-  'atlas-share', 'name']);
+-/** A key that is a plain property name: no path, no dots, no brackets. */
++  'atlas-share']);
++/** A key that is a plain property name: no dots (a dot joins a path), no brackets. */
+ const SAFE_KEY = /^[A-Za-z0-9_][A-Za-z0-9_ -]*$/;
++const MAX_DEPTH = 6;
++/** Property names compared without case, spaces, dashes and underscores: "DM notes", `dm-notes` and `dm_notes` are one. */
++export const dmKey = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+ 
+ interface DeclaredField { key: string; label: string; type: string; formerKeys: string[] }
+ 
+@@ -58,56 +62,150 @@ function accessOf(template: unknown, field: DeclaredField | undefined, key: stri
+ function kindOf(value: unknown): FieldKind | null {
+   if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= FIELD_LIMITS.number ? 'number' : null;
+   if (typeof value === 'boolean') return 'boolean';
+-  if (typeof value === 'string') return value.length <= FIELD_LIMITS.text && !value.includes('\n') ? 'text' : null;
++  if (typeof value === 'string') return value.length <= FIELD_LIMITS.text ? 'text' : null;
+   return null;
+ }
+ 
+ /** Image fields and the like are never editable, whatever the note holds. */
+ const NEVER_TYPES = new Set(['image', 'script']);
+ 
+-/**
+- * The values of `statblock` a player may change, in the note's order. Empty for anything but a template's stat block
+- * whose template was read (while it is not, nothing is offered: it may hide fields). A built-in template's note has
+- * no file to read and no player settings, so all its plain values are offered.
+- */
+-export function editableFields(statblock: unknown): SheetField[] {
+-  if (!isTemplatedStatblock(statblock)) return [];
++interface Collected { fields: SheetField[]; lists: SheetList[]; known: Map<string, DeclaredField>; template: unknown; hidden: Set<string> }
++
++function collect(statblock: unknown, dmOnly: readonly string[]): Collected | null {
++  if (!isTemplatedStatblock(statblock)) return null;
+   const { template, fields } = statblock;
+   // A built-in template's note has no file to read: Atlas gives no per-field settings for it, so every plain value is offered.
+   const builtin = statblock.atlasTemplate.startsWith('builtin:');
+-  if (!isObject(template) && !builtin) return [];
++  if (!isObject(template) && !builtin) return null;
+   const known = declared(template);
++  const hidden = new Set(dmOnly.map(dmKey).filter((name) => name.length > 0));
+   const out: SheetField[] = [];
++  const lists: SheetList[] = [];
++  let visits = 0;
++
++  const visit = (value: unknown, path: string[], labels: string[], depth: number): void => {
++    if (++visits > 5000) return;
++    const kind = kindOf(value);
++    if (kind) {
++      const key = path.join('.');
++      if (out.length < FIELD_LIMITS.perToken && key.length <= FIELD_LIMITS.key) out.push({ key, label: labels.join(' › ').slice(0, FIELD_LIMITS.label), kind, value: value as SheetField['value'] });
++      return;
++    }
++    if (depth >= MAX_DEPTH) return;
++    if (Array.isArray(value) && value.length <= LIST_LIMITS.items && lists.length < LIST_LIMITS.perToken && path.join('.').length <= FIELD_LIMITS.key) {
++      lists.push({ key: path.join('.'), label: labels.join(' › ').slice(0, FIELD_LIMITS.label), length: value.length });
++    }
++    const entries: [string, unknown][] | null = Array.isArray(value) ? value.map((item, index): [string, unknown] => [String(index), item])
++      : isObject(value) ? Object.entries(value) : null;
++    for (const [name, child] of entries ?? []) {
++      if (!Array.isArray(value) && (RESERVED.has(name.toLowerCase()) || !SAFE_KEY.test(name))) continue;
++      if (hidden.has(dmKey(name))) continue;
++      visit(child, [...path, name], [...labels, Array.isArray(value) ? String(Number(name) + 1) : name], depth + 1);
++    }
++  };
++
+   for (const [key, value] of Object.entries(fields)) {
+-    if (RESERVED.has(key) || key.length > FIELD_LIMITS.key || !SAFE_KEY.test(key)) continue;
++    if (RESERVED.has(key.toLowerCase()) || key.length > FIELD_LIMITS.key || !SAFE_KEY.test(key) || hidden.has(dmKey(key))) continue;
+     const field = known.get(key);
+     if (field && NEVER_TYPES.has(field.type)) continue;
+     if (accessOf(template, field, key) !== 'edit') continue;
+-    const kind = kindOf(value);
+-    if (!kind) continue;
+-    out.push({ key, label: (field?.label ?? key).slice(0, FIELD_LIMITS.label), kind, value: value as SheetField['value'] });
+-    if (out.length >= FIELD_LIMITS.perToken) break;
++    visit(value, [key], [field?.label ?? key], 0);
+   }
+-  return out;
++  return { fields: out, lists, known, template, hidden };
++}
++
++/**
++ * The values of `statblock` a player may change, in the note's order. Empty for anything but a template's stat block
++ * whose template was read (while it is not, nothing is offered: it may hide fields). A built-in template's note has
++ * no file to read and no player settings, so all its plain values are offered. `dmOnly` names properties the GM keeps
++ * to themselves: neither they nor anything inside them is offered.
++ */
++export function editableFields(statblock: unknown, dmOnly: readonly string[] = []): SheetField[] {
++  return collect(statblock, dmOnly)?.fields ?? [];
++}
++
++/** The lists of `statblock` a player may add items to and remove them from (same rules as `editableFields`). */
++export function editableLists(statblock: unknown, dmOnly: readonly string[] = []): SheetList[] {
++  return collect(statblock, dmOnly)?.lists ?? [];
++}
++
++/** Whether the player may send a new picture for the stat block: its note is editable, and nothing keeps `image` from them. */
++export function imageEditable(statblock: unknown, dmOnly: readonly string[] = []): boolean {
++  const found = collect(statblock, dmOnly);
++  if (!found || found.hidden.has(dmKey('image'))) return false;
++  return accessOf(found.template, found.known.get('image'), 'image') === 'edit';
+ }
+ 
+ /**
+  * The value to write for an edit of `key`, as the note's own kind of value: null when the key is not one the player
+  * may change, or the value is not one of that kind (a number the player sent as text is read as a number).
+  */
+-export function acceptedEdit(statblock: unknown, key: unknown, value: unknown): number | string | boolean | null {
++export function acceptedEdit(statblock: unknown, key: unknown, value: unknown, dmOnly: readonly string[] = []): number | string | boolean | null {
+   if (typeof key !== 'string') return null;
+-  const field = editableFields(statblock).find((candidate) => candidate.key === key);
++  const field = editableFields(statblock, dmOnly).find((candidate) => candidate.key === key);
+   if (!field) return null;
+   if (field.kind === 'boolean') return typeof value === 'boolean' ? value : null;
+   if (field.kind === 'number') {
+     const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+     return typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= FIELD_LIMITS.number ? number : null;
+   }
+-  return typeof value === 'string' && value.length <= FIELD_LIMITS.text && !/[\r\n]/.test(value) ? value : null;
++  return typeof value === 'string' && value.length <= FIELD_LIMITS.text ? value : null;
++}
++
++/**
++ * Sets the value at `key` (a path like `actions.0.name`) of a note's properties, only where a value of that kind
++ * already is: nothing is created, no list grows. False when it did not apply.
++ */
++export function setFieldValue(properties: unknown, key: string, value: number | string | boolean): boolean {
++  const names = key.split('.');
++  let at: unknown = properties;
++  for (const [index, name] of names.entries()) {
++    if (name === '__proto__' || name === 'constructor' || name === 'prototype') return false;
++    const container = at as Record<string, unknown> | unknown[];
++    if (typeof container !== 'object' || container === null || !Object.hasOwn(container, name)) return false;
++    const child = (container as Record<string, unknown>)[name];
++    if (index === names.length - 1) {
++      if (typeof child !== typeof value) return false;
++      (container as Record<string, unknown>)[name] = value;
++      return true;
++    }
++    at = child;
++  }
++  return false;
+ }
+ 
+ /** The statblock's own check that it is one a note can hold values for (for the writer). */
+ export function isEditableStatblock(statblock: unknown): statblock is TemplatedStatblock {
+   return isTemplatedStatblock(statblock) && (isObject(statblock.template) || statblock.atlasTemplate.startsWith('builtin:'));
+ }
++
++/** A list item as empty as `sample` (same shape; nothing of what `sample` holds), so a new item never carries someone's text. */
++function blankLike(sample: unknown, depth = 0): unknown {
++  if (typeof sample === 'number') return 0;
++  if (typeof sample === 'boolean') return false;
++  if (Array.isArray(sample)) return [];
++  if (isObject(sample) && depth < MAX_DEPTH) return Object.fromEntries(Object.entries(sample).map(([name, child]) => [name, blankLike(child, depth + 1)]));
++  return '';
++}
++
++/**
++ * Adds an item to (`add`, shaped like the last one) or removes the item `index` from (`remove`) the list at `key` of a
++ * note's properties. False when there is no such list, or it is at its limit.
++ */
++export function changeList(properties: unknown, key: string, op: 'add' | 'remove', index?: number): boolean {
++  let at: unknown = properties;
++  for (const name of key.split('.')) {
++    if (name === '__proto__' || name === 'constructor' || name === 'prototype') return false;
++    if (typeof at !== 'object' || at === null || !Object.hasOwn(at, name)) return false;
++    at = (at as Record<string, unknown>)[name];
++  }
++  if (!Array.isArray(at)) return false;
++  if (op === 'add') {
++    if (at.length >= LIST_LIMITS.items) return false;
++    at.push(blankLike(at[at.length - 1]));
++    return true;
++  }
++  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= at.length) return false;
++  at.splice(index, 1);
++  return true;
++}
+diff --git a/packages/atlas-host/src/sheets/sheets.ts b/packages/atlas-host/src/sheets/sheets.ts
+index 4818296..342189e 100644
+--- a/packages/atlas-host/src/sheets/sheets.ts
++++ b/packages/atlas-host/src/sheets/sheets.ts
+@@ -87,17 +87,30 @@ export interface PlayerSheet {
+ 
+ export const FIELD_LIMITS = {
+   /** Editable values per token in one sheets message. */
+-  perToken: 40,
+-  key: 64,
+-  label: 60,
++  perToken: 150,
++  key: 128,
++  label: 120,
+   /** Characters of a text value. */
+-  text: 500,
++  text: 2000,
+   /** Numbers stay within this, either way. */
+   number: 1e9,
+ } as const;
+ 
+ export type FieldKind = 'number' | 'text' | 'boolean';
+ 
++/** The most items a list of a sheet may grow to, and the most lists one sheet offers. */
++export const LIST_LIMITS = { items: 60, perToken: 30 } as const;
++/** The largest picture a player may send for their sheet (bytes), and its text form in a message. */
++export const IMAGE_LIMITS = { bytes: 140_000, encoded: 190_000 } as const;
++export const SHEET_IMAGE_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const;
++
++/** A list of the stat block the player may add items to or remove them from, as it is now. */
++export interface SheetList {
++  key: string;
++  label: string;
++  length: number;
++}
++
+ /** One value of a stat block the player may change, as it is now (`sheetEdit.ts`). */
+ export interface SheetField {
+   key: string;
+@@ -118,6 +131,10 @@ export interface TokenSheet {
+   card?: SheetCard;
+   /** The values of the stat block this player may change; absent where they may change none. */
+   fields?: SheetField[];
++  /** The lists of the stat block this player may add items to or remove them from. */
++  lists?: SheetList[];
++  /** Whether the player may send a new picture for the stat block. */
++  image?: boolean;
+ }
+ 
+ /** A roll with advantage or disadvantage: Atlas's dice set rule for that side decides what it does (`diceAdvantage`). */
+@@ -526,12 +543,21 @@ export function isSheetFields(value: unknown): value is SheetField[] {
+     && isSheetEditValue(field.value));
+ }
+ 
++/** A list of lists as a sheets message carries them. */
++export function isSheetLists(value: unknown): value is SheetList[] {
++  return Array.isArray(value) && value.length <= LIST_LIMITS.perToken && value.every((list) => isObject(list)
++    && typeof list.key === 'string' && list.key.length > 0 && list.key.length <= FIELD_LIMITS.key
++    && typeof list.label === 'string' && list.label.length <= FIELD_LIMITS.label
++    && typeof list.length === 'number' && Number.isInteger(list.length) && list.length >= 0 && list.length <= LIST_LIMITS.items);
++}
++
+ export function isTokenSheets(value: unknown): value is TokenSheet[] {
+   return Array.isArray(value) && value.length <= SHEET_LIMITS.tokens && value.every((entry) => isObject(entry)
+     && isText(entry.tokenId, 128) && entry.tokenId.length > 0 && isTextOrNull(entry.name, SHEET_LIMITS.name)
+     && Array.isArray(entry.resources) && entry.resources.length <= SHEET_LIMITS.resources && entry.resources.every(isSheetResource)
+     && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card))
+-    && (entry.fields === undefined || isSheetFields(entry.fields)));
++    && (entry.fields === undefined || isSheetFields(entry.fields)) && (entry.lists === undefined || isSheetLists(entry.lists))
++    && (entry.image === undefined || typeof entry.image === 'boolean'));
+ }
+ 
+ /** A resource colour as a sheet may carry it. */
+diff --git a/src/app/online/PlayerSession.ts b/src/app/online/PlayerSession.ts
+index 88289e9..83bfd6f 100644
+--- a/src/app/online/PlayerSession.ts
++++ b/src/app/online/PlayerSession.ts
+@@ -265,6 +265,20 @@ export class PlayerSession {
+     return true;
+   }
+ 
++  /** Asks the GM to add an item to a list of the player's own sheet, or remove one; false when it cannot go. */
++  sendSheetList(tokenId: string, key: string, op: 'add' | 'remove', index?: number): boolean {
++    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
++    this.link.send('control', encodeControl({ v: 1, type: 'sheet-list', tokenId, key, op, ...(index === undefined ? {} : { index }) }));
++    return true;
++  }
++
++  /** Sends the GM a new picture for the player's own sheet (small, as base64); false when it cannot go. */
++  sendSheetImage(tokenId: string, mime: 'image/webp' | 'image/png' | 'image/jpeg', data: string): boolean {
++    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
++    this.link.send('control', encodeControl({ v: 1, type: 'sheet-image', tokenId, mime, data }));
++    return true;
++  }
++
+   /** Sends new points of this player's laser for the scene they have; false when it cannot go. */
+   sendLaser(points: readonly ScenePoint[], lifted: boolean, dt?: readonly number[], color?: string, size?: number): boolean {
+     const scene = this.inbox.scene;
+diff --git a/src/app/online/atlas/toolParts.ts b/src/app/online/atlas/toolParts.ts
+index 77bf4eb..14472f8 100644
+--- a/src/app/online/atlas/toolParts.ts
++++ b/src/app/online/atlas/toolParts.ts
+@@ -84,6 +84,14 @@ export interface StatblockSource {
+   onChange(listener: () => void): () => void;
+   /** Whether players may change values of their sheets now (the GM's setting); absent: never. */
+   editsAllowed?(): boolean;
++  /** Properties the GM keeps to themselves: players are never offered them (nor what is inside them). */
++  dmOnly?(): readonly string[];
++  /** Whether players may send a new picture for their sheets now (the GM's setting). */
++  imagesAllowed?(): boolean;
++  /** Adds an item to a list of a stat block's note, or removes one; false when it did not apply. */
++  changeList?(notePath: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean>;
++  /** Keeps a picture in the vault and sets it as the note's `image`; false when the note cannot take it. */
++  saveImage?(notePath: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean>;
+   /** Writes one property of a stat block's note; false when the note is not a template's stat block or cannot be written. */
+   write?(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
+ }
+@@ -99,7 +107,16 @@ export function sheetHostPart(atlas: Pick<AtlasExtension, 'rules'>, statblocks:
+     readStatblock: (token) => statblocks?.read(token) ?? null,
+     ...(statblocks?.card ? { readCard: (token: Character) => statblocks.card?.(token) ?? null } : {}),
+     ...(statblocks ? { onStatblocksChanged: (listener: () => void) => statblocks.onChange(listener) } : {}),
+-    ...(statblocks?.write && statblocks.editsAllowed ? { edits: { allowed: () => statblocks.editsAllowed?.() === true, write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false) } } : {}),
++    ...(statblocks?.write && statblocks.editsAllowed ? { edits: {
++      allowed: () => statblocks.editsAllowed?.() === true,
++      dmOnly: () => statblocks.dmOnly?.() ?? [],
++      write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false),
++      ...(statblocks.changeList ? { list: (path: string, key: string, op: 'add' | 'remove', index?: number) => statblocks.changeList?.(path, key, op, index) ?? Promise.resolve(false) } : {}),
++      ...(statblocks.saveImage && statblocks.imagesAllowed ? { images: {
++        allowed: () => statblocks.imagesAllowed?.() === true,
++        save: (path: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg') => statblocks.saveImage?.(path, bytes, extension) ?? Promise.resolve(false),
++      } } : {}),
++    } } : {}),
+     ...(rollFor ? { rollFor } : {}),
+   });
+ }
+diff --git a/src/app/online/onlineSettings.ts b/src/app/online/onlineSettings.ts
+index 282ae4a..0c50c63 100644
+--- a/src/app/online/onlineSettings.ts
++++ b/src/app/online/onlineSettings.ts
+@@ -43,6 +43,10 @@ export interface OnlineSettings {
+   table: StoredTable | null;
+   /** Whether players may change the values of their own sheets (the properties of their token's stat block note, where its template allows). */
+   playersEditSheets: boolean;
++  /** Whether players may send a new picture for their sheets (kept in the vault, set as the note's `image`). */
++  playersEditImages: boolean;
++  /** Note properties players never get to edit (nor see offered), at any depth: the GM's own notes in a sheet. */
++  dmOnlyProperties: string[];
+   /** Note properties that shared notes keep (all others are stripped; `atlas-share` always). */
+   shareableProperties: string[];
+ }
+@@ -59,6 +63,8 @@ export const DEFAULT_ONLINE_SETTINGS: OnlineSettings = {
+   keepImages: true,
+   table: null,
+   playersEditSheets: true,
++  playersEditImages: true,
++  dmOnlyProperties: ['dm-notes', 'gm-notes'],
+   shareableProperties: ['tags', 'aliases'],
+ };
+ 
+@@ -123,6 +129,11 @@ export function resolveOnlineSettings(stored: unknown): OnlineSettings {
+     keepImages: source.keepImages !== false,
+     table: validStoredTable(source.table),
+     playersEditSheets: source.playersEditSheets !== false,
++    playersEditImages: source.playersEditImages !== false,
++    dmOnlyProperties: Array.isArray(source.dmOnlyProperties)
++      ? source.dmOnlyProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
++        .map((key) => key.trim()).slice(0, 50)
++      : [...defaults.dmOnlyProperties],
+     shareableProperties: Array.isArray(source.shareableProperties)
+       ? source.shareableProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
+         .map((key) => key.trim()).slice(0, 50)
+diff --git a/src/app/online/protocol.ts b/src/app/online/protocol.ts
+index 829909d..94c7aba 100644
+--- a/src/app/online/protocol.ts
++++ b/src/app/online/protocol.ts
+@@ -10,7 +10,7 @@ import {
+ } from './scene/sceneValidation';
+ import type { BoardCamera, BoardCutscene, BoardExtras } from './scene/boardTypes';
+ import { isBoardCamera, isBoardCutscene, isBoardExtras, isBoardPart, isCutsceneKeyName, isCutsceneRunId, isCutscenePose } from './scene/boardValidation';
+-import { ADVANTAGE_SIDES, isSheetEditValue, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
++import { ADVANTAGE_SIDES, IMAGE_LIMITS, SHEET_IMAGE_TYPES, isSheetEditValue, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
+ import { isPingPoint } from './tools/pings';
+ import { isArPose, type ArPose } from './tools/arViews';
+ import { isArTable, type ArSurvey } from './tools/arTable';
+@@ -130,6 +130,10 @@ export type ControlMessage =
+   | { v: 1; type: 'sheet-roll'; tokenId: string; roll: SheetRollRef }
+   /** Player to GM: a new value for one editable field of their own sheet (`sheetEdit.ts`); the GM judges it again and writes it to the note. */
+   | { v: 1; type: 'sheet-edit'; tokenId: string; key: string; value: number | string | boolean }
++  /** Player to GM: add an item to a list of their own sheet, or remove one (`index`). */
++  | { v: 1; type: 'sheet-list'; tokenId: string; key: string; op: 'add' | 'remove'; index?: number }
++  /** Player to GM: a new picture for their own sheet, small and as base64 (the GM checks what it is before it is kept). */
++  | { v: 1; type: 'sheet-image'; tokenId: string; mime: (typeof SHEET_IMAGE_TYPES)[number]; data: string }
+   /** A ping at a world point of `sceneId`. Players send it without `from`; the GM relays it with `from` and the colour. */
+   | { v: 1; type: 'map-ping'; sceneId: string; x: number; y: number; from?: string; color?: string }
+   /**
+@@ -189,7 +193,7 @@ type Vec3 = { x: number; y: number; z: number };
+ 
+ /** What an admitted player may send besides `ping`, `pong` and `bye`; the GM drops every other type from a player. */
+ export const PLAYER_MESSAGE_TYPES: ReadonlySet<ControlMessage['type']> = new Set<ControlMessage['type']>([
+-  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
++  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'sheet-list', 'sheet-image', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
+ ]);
+ 
+ export type Decoded =
+@@ -253,7 +257,11 @@ const VALIDATORS: Record<ControlMessage['type'], (m: Fields) => boolean> = {
+     && (m.size === undefined || (isNumber(m.size) && m.size >= 8 && m.size <= 100)),
+   'token-sheets': (m) => isTokenSheets(m.entries),
+   'sheet-roll': (m) => isSceneId(m.tokenId) && isSheetRollRef(m.roll),
+-  'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 64 && isSheetEditValue(m.value),
++  'sheet-list': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128
++    && (m.op === 'add' || m.op === 'remove') && (m.index === undefined || (typeof m.index === 'number' && Number.isInteger(m.index) && m.index >= 0 && m.index < 1000)),
++  'sheet-image': (m) => isSceneId(m.tokenId) && SHEET_IMAGE_TYPES.some((mime) => mime === m.mime)
++    && typeof m.data === 'string' && m.data.length > 0 && m.data.length <= IMAGE_LIMITS.encoded && /^[A-Za-z0-9+/]+={0,2}$/.test(m.data),
++  'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128 && isSheetEditValue(m.value),
+   'map-template': (m) => isSceneId(m.sceneId) && [m.add, m.remove, m.clear].filter((part) => part !== undefined).length === 1
+     && (m.add === undefined || (typeof m.add === 'object' && m.add !== null && isTemplateDraft(m.add)))
+     && (m.remove === undefined || isTemplateId(m.remove)) && (m.clear === undefined || m.clear === true),
+diff --git a/src/app/online/tools/SheetHost.ts b/src/app/online/tools/SheetHost.ts
+index 7b47763..dcfc83b 100644
+--- a/src/app/online/tools/SheetHost.ts
++++ b/src/app/online/tools/SheetHost.ts
+@@ -19,10 +19,10 @@ import type { SceneSession } from '../scene/sceneContracts';
+ import { admitted } from '../scene/slotAudience';
+ import type { SlotChange, SlotProjection } from '../scene/slotViews';
+ import { RateLimit } from '../rateLimit';
+-import { SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
++import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
+ import type { SheetRollExtras } from './DiceHost';
+ import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
+-import { acceptedEdit, editableFields } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
++import { acceptedEdit, editableFields, editableLists, imageEditable } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
+ import { buildPlayerSheet } from '../../../../packages/atlas-host/src/sheets/templateSheets';
+ import { cardRollFormula, type SheetCard } from '../../../../packages/atlas-host/src/sheets/sheetCards';
+ 
+@@ -50,7 +50,15 @@ export interface SheetHostOptions {
+    * so the GM's switch acts at once. Writes one property of the stat block's note; false when it could not.
+    * Without it sheets are read-only.
+    */
+-  edits?: { allowed(): boolean; write(notePath: string, key: string, value: number | string | boolean): Promise<boolean> };
++  edits?: {
++    allowed(): boolean;
++    dmOnly?(): readonly string[];
++    write(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
++    /** Adds an item to a list of the note (`add`) or removes the one at `index`; false when it did not apply. */
++    list?(notePath: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean>;
++    /** Players may send a new picture for their sheet: kept in the vault and set as the note's `image`. */
++    images?: { allowed(): boolean; save(notePath: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean> };
++  };
+   now?: () => number;
+ }
+ 
+@@ -89,9 +97,40 @@ function resourcesOf(token: Character, definitions: readonly ResourceDefinition[
+  * Keeps a list of sheets inside the budget: the largest cards go first (their text sheet stays), then the longest
+  * stat blocks lose their sections, then their stat block.
+  */
++/** Pictures one player may have kept in a session. */
++const IMAGE_UPLOADS_PER_PLAYER = 20;
++
++/** The bytes of a picture a player sent, when they really are a PNG, JPEG or WebP of the type said and small enough; null otherwise. */
++function decodeImage(data: string, mime: string): { bytes: Uint8Array; extension: 'webp' | 'png' | 'jpg' } | null {
++  let binary: string;
++  try {
++    binary = atob(data);
++  } catch {
++    return null;
++  }
++  if (binary.length < 16 || binary.length > IMAGE_LIMITS.bytes) return null;
++  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
++  const at = (offset: number, text: string): boolean => [...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0));
++  if (mime === 'image/png' && bytes[0] === 0x89 && at(1, 'PNG')) return { bytes, extension: 'png' };
++  if (mime === 'image/jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { bytes, extension: 'jpg' };
++  if (mime === 'image/webp' && at(0, 'RIFF') && at(8, 'WEBP')) return { bytes, extension: 'webp' };
++  return null;
++}
++
+ function fitSheets(entries: TokenSheet[]): TokenSheet[] {
+   const size = (list: TokenSheet[]): number => new TextEncoder().encode(JSON.stringify(list)).length;
+   let fitted = entries;
++  // Editable values go first: a player with many fields loses the last ones before they lose the card or a section.
++  while (size(fitted) > SHEETS_BUDGET_BYTES && fitted.some((entry) => (entry.fields?.length ?? 0) > 0)) {
++    const counts = fitted.map((entry) => entry.fields?.length ?? 0);
++    const most = counts.indexOf(Math.max(...counts));
++    fitted = fitted.map((entry, index) => {
++      if (index !== most || !entry.fields) return entry;
++      const fields = entry.fields.slice(0, Math.max(0, Math.floor(entry.fields.length * 0.75)));
++      const { fields: _fields, ...rest } = entry;
++      return fields.length > 0 ? { ...rest, fields } : rest;
++    });
++  }
+   while (size(fitted) > SHEETS_BUDGET_BYTES && fitted.some((entry) => entry.card)) {
+     const cardBytes = fitted.map((entry) => (entry.card ? JSON.stringify(entry.card).length : -1));
+     const largest = cardBytes.indexOf(Math.max(...cardBytes));
+@@ -122,6 +161,8 @@ export class SheetHost implements SessionHandler {
+   private readonly cache = new Map<string, { at: number; sheet: PlayerSheet | null }>();
+   private readonly limit = new RateLimit(SHEET_LIMITS.rollsPerSecond);
+   private readonly editLimit = new RateLimit(SHEET_LIMITS.editsPerSecond);
++  /** When each player's pictures were kept this session: one in ten seconds, a few in all, so a vault does not fill up. */
++  private readonly imagesSent = new Map<string, number[]>();
+ 
+   constructor(private readonly options: SheetHostOptions) {}
+ 
+@@ -161,6 +202,14 @@ export class SheetHost implements SessionHandler {
+       void this.edit(player, message);
+       return;
+     }
++    if (message.type === 'sheet-list') {
++      void this.changeList(player, message);
++      return;
++    }
++    if (message.type === 'sheet-image') {
++      void this.newImage(player, message);
++      return;
++    }
+     if (message.type !== 'sheet-roll' || !this.options.rollFor) return;
+     if (!this.options.control.controls(player.playerId, message.tokenId) || !this.limit.allow(player.playerId, this.now())) return;
+     const found = this.sheetRoll(player, message.tokenId, message.roll);
+@@ -185,7 +234,7 @@ export class SheetHost implements SessionHandler {
+     const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
+     if (!path.toLowerCase().endsWith('.md')) return;
+     // Read afresh, never from the cache: what may be changed is what the template says now.
+-    const value = acceptedEdit(this.read(token), message.key, message.value);
++    const value = acceptedEdit(this.read(token), message.key, message.value, edits.dmOnly?.() ?? []);
+     if (value === null) {
+       this.sendIfChanged(player.playerId, true);
+       return;
+@@ -202,6 +251,67 @@ export class SheetHost implements SessionHandler {
+     for (const playerId of admitted(this.options.session.getPlayers())) this.sendIfChanged(playerId, true);
+   }
+ 
++  /** The token and note of a player's own sheet an edit is for, or null when it is not theirs to change. */
++  private ownSheet(player: SessionPlayer, tokenId: string): { token: Character; path: string } | null {
++    const scene = this.sceneOf(player.playerId);
++    const token = scene?.snapshot.objects.tokens[tokenId];
++    if (!scene || !isCharacter(token) || !Object.hasOwn(scene.shown, tokenId)) return null;
++    const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
++    return path.toLowerCase().endsWith('.md') ? { token, path } : null;
++  }
++
++  /** Sends every player their sheets as the notes hold them now (after a change, or a refused one). */
++  private refreshAll(): void {
++    this.cache.clear();
++    for (const playerId of admitted(this.options.session.getPlayers())) this.sendIfChanged(playerId, true);
++  }
++
++  /** A player's wish to add an item to a list of their sheet or remove one: judged against the lists offered, then written. */
++  private async changeList(player: SessionPlayer, message: Extract<ControlMessage, { type: 'sheet-list' }>): Promise<void> {
++    const { edits, control } = this.options;
++    if (!edits?.list || !edits.allowed() || !control.controls(player.playerId, message.tokenId) || !this.editLimit.allow(player.playerId, this.now())) return;
++    const own = this.ownSheet(player, message.tokenId);
++    if (!own) return;
++    const list = editableLists(this.read(own.token), edits.dmOnly?.() ?? []).find((candidate) => candidate.key === message.key);
++    const refused = !list || (message.op === 'add' ? list.length >= LIST_LIMITS.items : message.index === undefined || message.index >= list.length);
++    let done = false;
++    if (!refused) {
++      try {
++        done = await edits.list(own.path, message.key, message.op, message.index);
++      } catch (error) {
++        console.warn('[Atlas VTT Connect] Could not change a list of a stat block for a player:', error);
++      }
++    }
++    if (!done) console.warn('[Atlas VTT Connect] A player\'s change of a stat block list was not made.');
++    this.refreshAll();
++  }
++
++  /** A player's new picture for their sheet: it must really be a small PNG, JPEG or WebP, and the template must let players change `image`. */
++  private async newImage(player: SessionPlayer, message: Extract<ControlMessage, { type: 'sheet-image' }>): Promise<void> {
++    const { edits, control } = this.options;
++    const images = edits?.images;
++    if (!edits || !images || !edits.allowed() || !images.allowed() || !control.controls(player.playerId, message.tokenId)) return;
++    const now = this.now();
++    const sent = this.imagesSent.get(player.playerId) ?? [];
++    if (sent.filter((time) => now - time < 10_000).length > 0 || sent.length >= IMAGE_UPLOADS_PER_PLAYER) return;
++    const own = this.ownSheet(player, message.tokenId);
++    if (!own || !imageEditable(this.read(own.token), edits.dmOnly?.() ?? [])) return;
++    const decoded = decodeImage(message.data, message.mime);
++    if (!decoded) {
++      console.warn('[Atlas VTT Connect] A player\'s picture was refused: it is not a small PNG, JPEG or WebP.');
++      return;
++    }
++    this.imagesSent.set(player.playerId, [...sent, now]);
++    let saved = false;
++    try {
++      saved = await images.save(own.path, decoded.bytes, decoded.extension);
++    } catch (error) {
++      console.warn('[Atlas VTT Connect] Could not keep a player\'s picture for their stat block:', error);
++    }
++    if (!saved) console.warn('[Atlas VTT Connect] A player\'s picture was not kept.');
++    this.refreshAll();
++  }
++
+   /** The ability a roll of `player`'s sheet is named after, from the GM's own copy of it; null when they have no such roll. */
+   rollLabel(player: SessionPlayer, tokenId: string, roll: SheetRollRef): string | null {
+     return this.sheetRoll(player, tokenId, roll)?.label ?? null;
+@@ -285,11 +395,18 @@ export class SheetHost implements SessionHandler {
+     return sheet;
+   }
+ 
+-  /** The values of the token's stat block the player may change; none while the GM has editing off or the note cannot be written. */
+-  private fieldsOf(token: Character): SheetField[] {
+-    if (!this.options.edits?.allowed()) return [];
++  /** What the player may change of the token's stat block (values, lists, picture); nothing while the GM has editing off or the note cannot be written. */
++  private editsOf(token: Character): Pick<TokenSheet, 'fields' | 'lists' | 'image'> {
++    const { edits } = this.options;
++    if (!edits?.allowed()) return {};
+     const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
+-    return path.toLowerCase().endsWith('.md') ? editableFields(this.read(token)) : [];
++    if (!path.toLowerCase().endsWith('.md')) return {};
++    const statblock = this.read(token);
++    const dmOnly = edits.dmOnly?.() ?? [];
++    const fields = editableFields(statblock, dmOnly);
++    const lists = edits.list ? editableLists(statblock, dmOnly) : [];
++    const image = edits.images?.allowed() === true && imageEditable(statblock, dmOnly);
++    return { ...(fields.length > 0 ? { fields } : {}), ...(lists.length > 0 ? { lists } : {}), ...(image ? { image } : {}) };
+   }
+ 
+   private cardOf(token: Character): SheetCard | null {
+@@ -313,8 +430,8 @@ export class SheetHost implements SessionHandler {
+       const token = scene.snapshot.objects.tokens[tokenId];
+       if (!Object.hasOwn(scene.shown, tokenId) || !isCharacter(token)) continue;
+       const card = this.cardOf(token);
+-      const fields = this.fieldsOf(token);
+-      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}), ...(fields.length > 0 ? { fields } : {}) });
++      const edit = this.editsOf(token);
++      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}), ...edit });
+       if (entries.length >= SHEET_LIMITS.tokens) break;
+     }
+     return fitSheets(entries);
+diff --git a/src/connect/settingTab.ts b/src/connect/settingTab.ts
+index ccc44cc..8b3121e 100644
+--- a/src/connect/settingTab.ts
++++ b/src/connect/settingTab.ts
+@@ -69,7 +69,7 @@ export class ConnectSettingTab extends PluginSettingTab {
+   private rows(): SettingRow[] {
+     const notice = this.sharingNotice();
+     return [
+-      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.tableKeyRow(),
++      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.sheetImageRow(), this.dmOnlyRow(), this.tableKeyRow(),
+       ...(notice ? [this.sharingRow(notice)] : []), this.propertiesRow(), this.imagesRow(), this.logRow(),
+     ];
+   }
+@@ -187,6 +187,35 @@ export class ConnectSettingTab extends PluginSettingTab {
+     };
+   }
+ 
++  private sheetImageRow(): SettingRow {
++    return {
++      name: 'Players change sheet pictures',
++      desc: 'Players can send a small picture (PNG, JPEG or WebP, shrunk on their side) for the sheet of a token they control. It is kept in atlas-vtt/assets/player-uploads and set as the note\'s image property; the token on the map does not change. Needs "Players edit their sheets".',
++      aliases: ['image', 'picture', 'avatar', 'portrait', 'upload', 'sheet'],
++      render: (setting) => {
++        setting.addToggle((toggle) => toggle
++          .setValue(this.settings.get().playersEditImages)
++          .onChange((playersEditImages) => this.settings.set({ playersEditImages })));
++      },
++    };
++  }
++
++  private dmOnlyRow(): SettingRow {
++    return {
++      name: 'DM-only properties',
++      desc: 'Note properties players can never edit on a sheet (comma separated; "DM notes", dm-notes and dm_notes count as the same). A property listed here and everything inside it stays out of the edit list.',
++      aliases: ['dm', 'gm', 'notes', 'secret', 'hidden', 'sheet'],
++      render: (setting) => {
++        setting.setClass(WRAP_CLASS).setClass(BELOW_CLASS).addText((text) => text
++          .setPlaceholder('dm-notes, gm-notes')
++          .setValue(this.settings.get().dmOnlyProperties.join(', '))
++          .onChange((value) => this.settings.set({
++            dmOnlyProperties: value.split(',').map((key) => key.trim()).filter((key) => key.length > 0),
++          })));
++      },
++    };
++  }
++
+   private pageRow(): SettingRow {
+     return {
+       name: 'Player page',
+diff --git a/src/connect/startConnect.ts b/src/connect/startConnect.ts
+index 6758d89..2d045e9 100644
+--- a/src/connect/startConnect.ts
++++ b/src/connect/startConnect.ts
+@@ -67,7 +67,7 @@ async function startHosting(plugin: Plugin, api: AtlasApi, atlas: AtlasExtension
+   const board = tabletopBoard(plugin.app);
+   // Players see black while the curtain is down: Atlas 0.12's own (its player window bar) or Connect's command.
+   const curtain = new Curtain(plugin.app);
+-  const asAtlas = sessionDeps(atlas, { dice: need(api, atlas, 'dice'), lasers: need(api, atlas, 'lasers'), lighting: need(api, atlas, 'lighting'), tokens: need(api, atlas, 'tokens'), sceneTabs: api.has('scene-tabs'), statblocks: obsidianStatblocks(plugin.app, { editsAllowed: () => options.settings.get().playersEditSheets }) });
++  const asAtlas = sessionDeps(atlas, { dice: need(api, atlas, 'dice'), lasers: need(api, atlas, 'lasers'), lighting: need(api, atlas, 'lighting'), tokens: need(api, atlas, 'tokens'), sceneTabs: api.has('scene-tabs'), statblocks: obsidianStatblocks(plugin.app, { editsAllowed: () => options.settings.get().playersEditSheets, dmOnly: () => options.settings.get().dmOnlyProperties, imagesAllowed: () => options.settings.get().playersEditImages }) });
+   const deps: Deps = {
+     ...asAtlas,
+     playerViewSettings: {
+diff --git a/src/connect/statblockSource.ts b/src/connect/statblockSource.ts
+index ff2d450..7679ae4 100644
+--- a/src/connect/statblockSource.ts
++++ b/src/connect/statblockSource.ts
+@@ -6,11 +6,12 @@
+ import { TFile, type App, type EventRef } from 'obsidian';
+ import type { Character } from '@atlas-vtt/api-types';
+ import type { StatblockSource } from '../app/online/atlas/toolParts';
++import { changeList, setFieldValue } from '../../packages/atlas-host/src/sheets/sheetEdit';
+ import { linkedCreatures, notePath } from '../../packages/atlas-host/src/sheets/linkedCreature';
+ import { templateHidesFields } from '../../packages/atlas-host/src/sheets/templateSheets';
+ import { captureCard, cardKey, cardKeyParts, StatblockCards } from './statblockCards';
+ 
+-export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean } = {}): StatblockSource {
++export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean; dmOnly?: () => readonly string[]; imagesAllowed?: () => boolean } = {}): StatblockSource {
+   const listeners = new Set<() => void>();
+   const notify = (): void => listeners.forEach((listener) => listener());
+   const cards = new StatblockCards((key) => {
+@@ -26,15 +27,40 @@ export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boo
+   });
+   return {
+     ...(options.editsAllowed ? { editsAllowed: options.editsAllowed } : {}),
++    ...(options.dmOnly ? { dmOnly: options.dmOnly } : {}),
++    ...(options.imagesAllowed ? { imagesAllowed: options.imagesAllowed } : {}),
++    async changeList(path: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean> {
++      const file = app.vault.getAbstractFileByPath(notePath(path));
++      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
++      let applied = false;
++      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
++        applied = changeList(frontmatter, key, op, index);
++      });
++      return applied;
++    },
++    async saveImage(path: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean> {
++      const file = app.vault.getAbstractFileByPath(notePath(path));
++      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
++      const folder = 'atlas-vtt/assets/player-uploads';
++      if (!await app.vault.adapter.exists(folder)) await app.vault.adapter.mkdir(folder);
++      const stem = file.basename.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'sheet';
++      const target = `${folder}/${stem}_${Date.now().toString(36)}.${extension}`;
++      const copy = new Uint8Array(bytes);
++      await app.vault.createBinary(target, copy.buffer);
++      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
++        frontmatter.image = target;
++      });
++      return true;
++    },
+     async write(path: string, key: string, value: number | string | boolean): Promise<boolean> {
+       const file = app.vault.getAbstractFileByPath(notePath(path));
+       // Only a note that is a template's stat block, only one plain property: never a link, an image or the template itself.
+       if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
+-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
++      let applied = false;
+       await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+-        frontmatter[key] = value;
++        applied = setFieldValue(frontmatter, key, value);
+       });
+-      return true;
++      return applied;
+     },
+     read(token: Character): unknown {
+       return linked.read(token);
+diff --git a/tests/unit/online/onlineSettings.test.ts b/tests/unit/online/onlineSettings.test.ts
+index 233b8e0..93ab56d 100644
+--- a/tests/unit/online/onlineSettings.test.ts
++++ b/tests/unit/online/onlineSettings.test.ts
+@@ -54,6 +54,8 @@ describe('online settings', () => {
+       keepImages: true,
+       table: null,
+       playersEditSheets: true,
++      playersEditImages: true,
++      dmOnlyProperties: ['dm-notes', 'gm-notes'],
+       shareableProperties: ['tags', 'aliases'],
+     });
+   });
+@@ -64,6 +66,12 @@ describe('online settings', () => {
+     expect(resolveOnlineSettings({ playersEditSheets: 'no' }).playersEditSheets).toBe(true);
+   });
+ 
++  it('keeps the DM-only properties it can read and falls back to the defaults', () => {
++    expect(resolveOnlineSettings({ dmOnlyProperties: [' secrets ', '', 4, 'x'.repeat(65)] }).dmOnlyProperties).toEqual(['secrets']);
++    expect(resolveOnlineSettings({ dmOnlyProperties: [] }).dmOnlyProperties).toEqual([]);
++    expect(resolveOnlineSettings({ dmOnlyProperties: 'x' }).dmOnlyProperties).toEqual(['dm-notes', 'gm-notes']);
++  });
++
+   it('logs online play events only when the stored switch is exactly true', () => {
+     expect(DEFAULT_ONLINE_SETTINGS.logEvents).toBe(false);
+     expect(resolveOnlineSettings({ logEvents: true }).logEvents).toBe(true);
+diff --git a/tests/unit/online/protocol.test.ts b/tests/unit/online/protocol.test.ts
+index f414b40..2c3a2ea 100644
+--- a/tests/unit/online/protocol.test.ts
++++ b/tests/unit/online/protocol.test.ts
+@@ -116,7 +116,7 @@ describe('online protocol', () => {
+   });
+ 
+   it('names what players may send: a resync, a token move, a dice roll, a laser, a roll from their sheet, a change to a value of it, a ping, a template, a pin they open, the 3D board and their phone in AR and its survey of the table', () => {
+-    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-roll', 'token-move']);
++    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-image', 'sheet-list', 'sheet-roll', 'token-move']);
+   });
+ 
+   describe('sheet-edit', () => {
+@@ -126,12 +126,33 @@ describe('online protocol', () => {
+       for (const value of [12, 'text', true]) expect(decode({ ...ok, value }).kind).toBe('message');
+     });
+     it('refuses a value that is no plain one, an empty or long key, and a bad token', () => {
+-      for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(65) }, { ...ok, tokenId: 5 }]) {
++      for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(129) }, { ...ok, tokenId: 5 }]) {
+         expect(decode(bad).kind).not.toBe('message');
+       }
+     });
+   });
+ 
++  describe('sheet-list and sheet-image', () => {
++    const decode = (message: unknown): { kind: string } => decodeControl(JSON.stringify(message));
++    it('accepts adding an item, removing one, and a small picture', () => {
++      expect(decode({ v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'add' }).kind).toBe('message');
++      expect(decode({ v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: 2 }).kind).toBe('message');
++      expect(decode({ v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/webp', data: 'UklGRg==' }).kind).toBe('message');
++    });
++    it('refuses another operation, a bad index, another type of file or data that is not base64', () => {
++      for (const bad of [
++        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'clear' },
++        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: -1 },
++        { v: 1, type: 'sheet-list', tokenId: 't1', key: 'actions', op: 'remove', index: 1.5 },
++        { v: 1, type: 'sheet-list', tokenId: 't1', key: '', op: 'add' },
++        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/svg+xml', data: 'UklGRg==' },
++        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: 'not base64!' },
++        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: 'A'.repeat(190_001) },
++        { v: 1, type: 'sheet-image', tokenId: 't1', mime: 'image/png', data: '' },
++      ]) expect(decode(bad).kind).not.toBe('message');
++    });
++  });
++
+   describe('dice-result and the dice offer', () => {
+     const decode = (message: unknown) => decodeControl(JSON.stringify({ v: 1, type: 'dice-result', ...(message as object) }));
+     const ok = { rolls: [{ die: 'd6', value: 3 }, { die: 'd6', value: 6 }], modifier: 2 };
+diff --git a/tests/unit/online/sheetEdit.test.ts b/tests/unit/online/sheetEdit.test.ts
+index 531c4f8..554ce53 100644
+--- a/tests/unit/online/sheetEdit.test.ts
++++ b/tests/unit/online/sheetEdit.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { acceptedEdit, editableFields } from '../../../packages/atlas-host/src/sheets/sheetEdit';
++import { acceptedEdit, changeList, editableFields, editableLists, imageEditable, setFieldValue } from '../../../packages/atlas-host/src/sheets/sheetEdit';
+ import { isTokenSheets } from '../../../packages/atlas-host/src/sheets/sheets';
+ 
+ const template = (players?: Record<string, string>): unknown => ({
+@@ -15,33 +15,52 @@ const template = (players?: Record<string, string>): unknown => ({
+ });
+ const statblock = (players?: Record<string, string>, fields: Record<string, unknown> = {}): unknown => ({
+   atlasTemplate: 't', template: template(players),
+-  fields: { name: 'Mira', hp: 12, ac: 14, notes: 'x', portrait: 'a.png', secret: 's', inspired: true, tags: ['a'], list: [1, 2], 'atlas-template': 't', ...fields },
++  fields: { name: 'Mira', hp: 12, ac: 14, notes: 'x', portrait: 'a.png', secret: 's', inspired: true, tags: ['a'], 'atlas-template': 't', ...fields },
+ });
++const keys = (list: { key: string }[]): string[] => list.map((field) => field.key);
+ 
+ describe('editableFields', () => {
+-  it('offers plain values of a template with no player settings, never reserved keys, images or lists', () => {
+-    expect(editableFields(statblock()).map((field) => field.key)).toEqual(['hp', 'ac', 'notes', 'secret', 'inspired']);
++  it('offers plain values of a template with no player settings, never reserved keys or images', () => {
++    expect(keys(editableFields(statblock()))).toEqual(['name', 'hp', 'ac', 'notes', 'secret', 'inspired']);
+   });
+-  it('leaves out fields the template makes read-only or hidden', () => {
+-    expect(editableFields(statblock({ hp: 'read', secret: 'hidden', ac: 'edit' })).map((field) => field.key)).toEqual(['ac', 'notes', 'inspired']);
++  it('offers values inside lists and blocks, by path', () => {
++    const fields = editableFields(statblock(undefined, { actions: [{ name: 'Claws', damage: { dice: '1d6', bonus: 2 } }], speed: { walk: 30 } }));
++    expect(keys(fields)).toEqual(expect.arrayContaining(['actions.0.name', 'actions.0.damage.dice', 'actions.0.damage.bonus', 'speed.walk']));
++    expect(fields.find((field) => field.key === 'actions.0.name')?.label).toBe('actions › 1 › name');
++  });
++  it('leaves out fields the template makes read-only or hidden, with what is inside them', () => {
++    const listed = keys(editableFields(statblock({ hp: 'read', secret: 'hidden', ac: 'edit' }, { secret: { a: 'x' } })));
++    expect(listed).toEqual(['name', 'ac', 'notes', 'inspired']);
+   });
+   it('treats a setting this does not know as hidden, and honours a former key', () => {
+-    expect(editableFields(statblock({ hp: 'weird' })).map((field) => field.key)).not.toContain('hp');
+-    expect(editableFields(statblock({ armor: 'read' })).map((field) => field.key)).not.toContain('ac');
++    expect(keys(editableFields(statblock({ hp: 'weird' })))).not.toContain('hp');
++    expect(keys(editableFields(statblock({ armor: 'read' })))).not.toContain('ac');
+   });
+-  it('offers nothing without a read template or for another kind of stat block', () => {
+-    expect(editableFields({ atlasTemplate: 't', template: undefined, fields: { hp: 1 } })).toEqual([]);
+-    expect(editableFields({ atlasTemplate: 'custom-1', template: undefined, fields: { hp: 1 } })).toEqual([]);
+-    expect(editableFields({ name: 'Goblin', hp: 7 })).toEqual([]);
++  it('leaves out what the GM keeps to themselves, at any depth and however it is spelled', () => {
++    const extra = { 'DM notes': 'plans', actions: [{ name: 'Claws', 'dm_notes': 'x' }], deep: { 'dm-notes': { a: 1 }, ok: 1 } };
++    const listed = keys(editableFields(statblock(undefined, extra), ['dm-notes']));
++    expect(listed).toEqual(expect.arrayContaining(['actions.0.name', 'deep.ok']));
++    expect(listed.filter((key) => /dm/i.test(key))).toEqual([]);
++    expect(listed.filter((key) => key.startsWith('deep.') && key !== 'deep.ok')).toEqual([]);
++    expect(keys(editableFields(statblock(undefined, extra)))).toContain('DM notes');
+   });
+   it('offers every plain value of a built-in template\'s note', () => {
+-    const generic = { atlasTemplate: 'builtin:generic-creature', template: undefined, fields: { name: 'Knight', image: 'a.webp', size: 'Tiny', senses: 'x', hp: 5, actions: [{ name: 'a' }], 'atlas-template': 'builtin:generic-creature', statblock: true } };
+-    expect(editableFields(generic).map((field) => field.key)).toEqual(['size', 'senses', 'hp']);
++    const generic = { atlasTemplate: 'builtin:generic-creature', template: null, fields: { name: 'Knight', image: 'a.webp', size: 'Tiny', senses: 'x', actions: [{ name: 'a' }], 'atlas-template': 'builtin:generic-creature', statblock: true } };
++    expect(keys(editableFields(generic))).toEqual(['name', 'size', 'senses', 'actions.0.name']);
+     expect(acceptedEdit(generic, 'size', 'Large')).toBe('Large');
++    expect(acceptedEdit(generic, 'actions.0.name', 'Bite')).toBe('Bite');
+     expect(acceptedEdit(generic, 'actions', 'x')).toBeNull();
++    expect(acceptedEdit(generic, 'image', 'x.png')).toBeNull();
+   });
+-  it('skips keys that are paths', () => {
+-    expect(editableFields(statblock(undefined, { 'a.b': 1, '__proto__x': 2, 'x[0]': 3 })).map((field) => field.key)).not.toContain('a.b');
++  it('offers nothing without a read template or for another kind of stat block', () => {
++    expect(editableFields({ atlasTemplate: 't', template: undefined, fields: { hp: 1 } })).toEqual([]);
++    expect(editableFields({ atlasTemplate: 'custom-1', template: null, fields: { hp: 1 } })).toEqual([]);
++    expect(editableFields({ name: 'Goblin', hp: 7 })).toEqual([]);
++  });
++  it('skips keys that are paths and caps how many values one sheet offers', () => {
++    expect(keys(editableFields(statblock(undefined, { 'a.b': 1, 'x[0]': 3 })))).not.toContain('a.b');
++    const many = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`f${index}`, index]));
++    expect(editableFields(statblock(undefined, many))).toHaveLength(150);
+   });
+ });
+ 
+@@ -50,6 +69,7 @@ describe('acceptedEdit', () => {
+     expect(acceptedEdit(statblock(), 'hp', 30)).toBe(30);
+     expect(acceptedEdit(statblock(), 'hp', '30')).toBe(30);
+     expect(acceptedEdit(statblock(), 'notes', 'hello')).toBe('hello');
++    expect(acceptedEdit(statblock(), 'notes', 'a\nb')).toBe('a\nb');
+     expect(acceptedEdit(statblock(), 'inspired', false)).toBe(false);
+   });
+   it('refuses a key that is not offered, or a value of another kind', () => {
+@@ -60,10 +80,76 @@ describe('acceptedEdit', () => {
+     expect(acceptedEdit(statblock(), 'hp', Number.POSITIVE_INFINITY)).toBeNull();
+     expect(acceptedEdit(statblock(), 'hp', 1e12)).toBeNull();
+     expect(acceptedEdit(statblock(), 'inspired', 'yes')).toBeNull();
+-    expect(acceptedEdit(statblock(), 'notes', 'a\nb')).toBeNull();
+-    expect(acceptedEdit(statblock(), 'notes', 'x'.repeat(501))).toBeNull();
++    expect(acceptedEdit(statblock(), 'notes', 'x'.repeat(2001))).toBeNull();
+     expect(acceptedEdit(statblock(), 42, 1)).toBeNull();
+   });
++  it('refuses a DM-only property even when the player names it', () => {
++    const extra = { 'dm-notes': 'plans' };
++    expect(acceptedEdit(statblock(undefined, extra), 'dm-notes', 'mine', ['DM notes'])).toBeNull();
++    expect(acceptedEdit(statblock(undefined, extra), 'dm-notes', 'mine')).toBe('mine');
++  });
++});
++
++describe('setFieldValue', () => {
++  it('sets a value that is already there, at any depth, of the same kind', () => {
++    const note = { hp: 3, actions: [{ name: 'Claws', damage: { bonus: 2 } }] };
++    expect(setFieldValue(note, 'hp', 9)).toBe(true);
++    expect(setFieldValue(note, 'actions.0.name', 'Bite')).toBe(true);
++    expect(setFieldValue(note, 'actions.0.damage.bonus', 5)).toBe(true);
++    expect(note).toEqual({ hp: 9, actions: [{ name: 'Bite', damage: { bonus: 5 } }] });
++  });
++  it('creates nothing and never changes the kind of a value', () => {
++    const note = { hp: 3, actions: [{ name: 'Claws' }] };
++    expect(setFieldValue(note, 'mp', 1)).toBe(false);
++    expect(setFieldValue(note, 'actions.1.name', 'x')).toBe(false);
++    expect(setFieldValue(note, 'hp', 'many')).toBe(false);
++    expect(setFieldValue(note, 'actions', 'x')).toBe(false);
++    expect(setFieldValue(note, '__proto__.polluted', true)).toBe(false);
++    expect(setFieldValue(note, 'constructor.prototype.x', 1)).toBe(false);
++    expect(note).toEqual({ hp: 3, actions: [{ name: 'Claws' }] });
++    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
++  });
++});
++
++describe('lists', () => {
++  const withLists = (players?: Record<string, string>): unknown => statblock(players, { actions: [{ name: 'Claws', bonus: 4 }, { name: 'Bite', bonus: 5 }], spells: ['a', 'b'], 'dm-notes': [{ x: 'secret' }] });
++  it('offers the lists a player may grow, not DM-only ones nor read-only ones', () => {
++    expect(editableLists(withLists(), ['dm-notes']).map((list) => [list.key, list.length])).toEqual([['actions', 2], ['spells', 2]]);
++    expect(editableLists(withLists()).map((list) => list.key)).toContain('dm-notes');
++    expect(editableLists(withLists({ spells: 'read' }), ['dm-notes']).map((list) => list.key)).toEqual(['actions']);
++    expect(editableLists({ name: 'Goblin' })).toEqual([]);
++  });
++  it('adds an item shaped like the last one but empty, and removes one by index', () => {
++    const note = { actions: [{ name: 'Claws', bonus: 4, ok: true }], spells: ['a'] };
++    expect(changeList(note, 'actions', 'add')).toBe(true);
++    expect(note.actions[1]).toEqual({ name: '', bonus: 0, ok: false });
++    expect(changeList(note, 'spells', 'add')).toBe(true);
++    expect(note.spells).toEqual(['a', '']);
++    expect(changeList(note, 'actions', 'remove', 0)).toBe(true);
++    expect(note.actions).toEqual([{ name: '', bonus: 0, ok: false }]);
++  });
++  it('refuses what is not a list, a bad index, a full list, and a path out of the note', () => {
++    const note = { hp: 3, actions: [{ name: 'a' }], big: Array.from({ length: 60 }, () => 'x') };
++    expect(changeList(note, 'hp', 'add')).toBe(false);
++    expect(changeList(note, 'nope', 'add')).toBe(false);
++    expect(changeList(note, 'actions', 'remove', 3)).toBe(false);
++    expect(changeList(note, 'actions', 'remove')).toBe(false);
++    expect(changeList(note, 'actions', 'remove', -1)).toBe(false);
++    expect(changeList(note, 'big', 'add')).toBe(false);
++    expect(changeList(note, '__proto__', 'add')).toBe(false);
++    expect(note.actions).toEqual([{ name: 'a' }]);
++  });
++});
++
++describe('imageEditable', () => {
++  it('is true unless the template or the GM keeps the picture from players', () => {
++    expect(imageEditable(statblock())).toBe(true);
++    expect(imageEditable(statblock({ image: 'read' }))).toBe(false);
++    expect(imageEditable(statblock({ image: 'hidden' }))).toBe(false);
++    expect(imageEditable(statblock(), ['Image'])).toBe(false);
++    expect(imageEditable({ atlasTemplate: 'builtin:generic-creature', template: null, fields: {} })).toBe(true);
++    expect(imageEditable({ name: 'Goblin' })).toBe(false);
++  });
+ });
+ 
+ describe('sheets message', () => {
+@@ -72,5 +158,8 @@ describe('sheets message', () => {
+     expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'number', value: 3 }] }])).toBe(true);
+     expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'list', value: 3 }] }])).toBe(false);
+     expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'number', value: { a: 1 } }] }])).toBe(false);
++    expect(isTokenSheets([{ ...entry, lists: [{ key: 'actions', label: 'Actions', length: 2 }], image: true }])).toBe(true);
++    expect(isTokenSheets([{ ...entry, lists: [{ key: 'actions', label: 'Actions', length: 61 }] }])).toBe(false);
++    expect(isTokenSheets([{ ...entry, image: 'yes' }])).toBe(false);
+   });
+ });
+diff --git a/versions.json b/versions.json
+index d04e752..5353d5e 100644
+--- a/versions.json
++++ b/versions.json
+@@ -30,5 +30,6 @@
+   "0.15.0": "1.8.7",
+   "0.15.1": "1.8.7",
+   "0.15.2": "1.8.7",
+-  "0.15.3": "1.8.7"
++  "0.15.3": "1.8.7",
++  "0.15.4": "1.8.7"
+ }
+\ No newline at end of file

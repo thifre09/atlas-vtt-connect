@@ -84,6 +84,14 @@ export interface StatblockSource {
   onChange(listener: () => void): () => void;
   /** Whether players may change values of their sheets now (the GM's setting); absent: never. */
   editsAllowed?(): boolean;
+  /** Properties the GM keeps to themselves: players are never offered them (nor what is inside them). */
+  dmOnly?(): readonly string[];
+  /** Whether players may send a new picture for their sheets now (the GM's setting). */
+  imagesAllowed?(): boolean;
+  /** Adds an item to a list of a stat block's note, or removes one; false when it did not apply. */
+  changeList?(notePath: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean>;
+  /** Keeps a picture in the vault and sets it as the note's `image`; false when the note cannot take it. */
+  saveImage?(notePath: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean>;
   /** Writes one property of a stat block's note; false when the note is not a template's stat block or cannot be written. */
   write?(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
 }
@@ -99,7 +107,16 @@ export function sheetHostPart(atlas: Pick<AtlasExtension, 'rules'>, statblocks: 
     readStatblock: (token) => statblocks?.read(token) ?? null,
     ...(statblocks?.card ? { readCard: (token: Character) => statblocks.card?.(token) ?? null } : {}),
     ...(statblocks ? { onStatblocksChanged: (listener: () => void) => statblocks.onChange(listener) } : {}),
-    ...(statblocks?.write && statblocks.editsAllowed ? { edits: { allowed: () => statblocks.editsAllowed?.() === true, write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false) } } : {}),
+    ...(statblocks?.write && statblocks.editsAllowed ? { edits: {
+      allowed: () => statblocks.editsAllowed?.() === true,
+      dmOnly: () => statblocks.dmOnly?.() ?? [],
+      write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false),
+      ...(statblocks.changeList ? { list: (path: string, key: string, op: 'add' | 'remove', index?: number) => statblocks.changeList?.(path, key, op, index) ?? Promise.resolve(false) } : {}),
+      ...(statblocks.saveImage && statblocks.imagesAllowed ? { images: {
+        allowed: () => statblocks.imagesAllowed?.() === true,
+        save: (path: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg') => statblocks.saveImage?.(path, bytes, extension) ?? Promise.resolve(false),
+      } } : {}),
+    } } : {}),
     ...(rollFor ? { rollFor } : {}),
   });
 }
