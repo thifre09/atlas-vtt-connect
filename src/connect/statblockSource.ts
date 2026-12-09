@@ -3,14 +3,14 @@
  * with Tabletop), and each note's card as Atlas draws it (`statblockCards.ts`): what players see where their page can
  * show it, unless its template hides fields from players.
  */
-import type { App, EventRef } from 'obsidian';
+import { TFile, type App, type EventRef } from 'obsidian';
 import type { Character } from '@atlas-vtt/api-types';
 import type { StatblockSource } from '../app/online/atlas/toolParts';
 import { linkedCreatures, notePath } from '../../packages/atlas-host/src/sheets/linkedCreature';
 import { templateHidesFields } from '../../packages/atlas-host/src/sheets/templateSheets';
 import { captureCard, cardKey, cardKeyParts, StatblockCards } from './statblockCards';
 
-export function obsidianStatblocks(app: App): StatblockSource {
+export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean } = {}): StatblockSource {
   const listeners = new Set<() => void>();
   const notify = (): void => listeners.forEach((listener) => listener());
   const cards = new StatblockCards((key) => {
@@ -25,6 +25,17 @@ export function obsidianStatblocks(app: App): StatblockSource {
     },
   });
   return {
+    ...(options.editsAllowed ? { editsAllowed: options.editsAllowed } : {}),
+    async write(path: string, key: string, value: number | string | boolean): Promise<boolean> {
+      const file = app.vault.getAbstractFileByPath(notePath(path));
+      // Only a note that is a template's stat block, only one plain property: never a link, an image or the template itself.
+      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
+      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        frontmatter[key] = value;
+      });
+      return true;
+    },
     read(token: Character): unknown {
       return linked.read(token);
     },

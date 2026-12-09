@@ -69,7 +69,7 @@ export class ConnectSettingTab extends PluginSettingTab {
   private rows(): SettingRow[] {
     const notice = this.sharingNotice();
     return [
-      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.tableKeyRow(),
+      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.tableKeyRow(),
       ...(notice ? [this.sharingRow(notice)] : []), this.propertiesRow(), this.imagesRow(), this.logRow(),
     ];
   }
@@ -170,6 +170,19 @@ export class ConnectSettingTab extends PluginSettingTab {
           .setPlaceholder(formatTurnServers([{ urls: 'turn:relay.example.org:3478', username: 'user', credential: 'password' }]))
           .setValue(formatTurnServers(this.settings.get().turnServers))
           .onChange((text) => this.settings.set({ turnServers: parseTurnServers(text) })));
+      },
+    };
+  }
+
+  private sheetEditRow(): SettingRow {
+    return {
+      name: 'Players edit their sheets',
+      desc: 'Players can change the values of the sheet of a token they control. The change is written to that stat block\'s note, only for the properties its template lets players edit (Atlas template notes only).',
+      aliases: ['sheet', 'edit', 'character', 'stat block', 'statblock'],
+      render: (setting) => {
+        setting.addToggle((toggle) => toggle
+          .setValue(this.settings.get().playersEditSheets)
+          .onChange((playersEditSheets) => this.settings.set({ playersEditSheets })));
       },
     };
   }

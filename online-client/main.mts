@@ -215,6 +215,7 @@ const sheets = new SheetView({
   panel: element('sheet-panel'), body: element('sheet-body'), tabs: element('sheet-tabs'),
   closeButton: element('sheet-close'), toggleButton: element('sheet-button'),
   onRoll: (tokenId, roll) => session?.sendSheetRoll(tokenId, roll) ?? false,
+  onEdit: (tokenId, key, value) => session?.sendSheetEdit(tokenId, key, value) ?? false,
 });
 const diceLog = new DiceLogView({
   panel: element('dice-log'), list: element('dice-log-list'), empty: element('dice-log-empty'),

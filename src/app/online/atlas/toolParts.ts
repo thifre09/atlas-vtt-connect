@@ -82,6 +82,10 @@ export interface StatblockSource {
   card?(token: Character): SheetCard | null | undefined;
   /** Calls `listener` when stat blocks may read differently; returns the stop. */
   onChange(listener: () => void): () => void;
+  /** Whether players may change values of their sheets now (the GM's setting); absent: never. */
+  editsAllowed?(): boolean;
+  /** Writes one property of a stat block's note; false when the note is not a template's stat block or cannot be written. */
+  write?(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
 }
 
 /**
@@ -95,6 +99,7 @@ export function sheetHostPart(atlas: Pick<AtlasExtension, 'rules'>, statblocks: 
     readStatblock: (token) => statblocks?.read(token) ?? null,
     ...(statblocks?.card ? { readCard: (token: Character) => statblocks.card?.(token) ?? null } : {}),
     ...(statblocks ? { onStatblocksChanged: (listener: () => void) => statblocks.onChange(listener) } : {}),
+    ...(statblocks?.write && statblocks.editsAllowed ? { edits: { allowed: () => statblocks.editsAllowed?.() === true, write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false) } } : {}),
     ...(rollFor ? { rollFor } : {}),
   });
 }

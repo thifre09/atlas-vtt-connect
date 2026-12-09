@@ -31,6 +31,8 @@ export const SHEET_LIMITS = {
   resources: 6,
   /** Rolls a player may ask for per second. */
   rollsPerSecond: 2,
+  /** Edits of a sheet's values per player per second. */
+  editsPerSecond: 5,
   /** The text of one roll in a trait's text, as the player clicked it. */
   rollText: 200,
 } as const;
@@ -83,6 +85,27 @@ export interface PlayerSheet {
   sections: SheetSection[];
 }
 
+export const FIELD_LIMITS = {
+  /** Editable values per token in one sheets message. */
+  perToken: 40,
+  key: 64,
+  label: 60,
+  /** Characters of a text value. */
+  text: 500,
+  /** Numbers stay within this, either way. */
+  number: 1e9,
+} as const;
+
+export type FieldKind = 'number' | 'text' | 'boolean';
+
+/** One value of a stat block the player may change, as it is now (`sheetEdit.ts`). */
+export interface SheetField {
+  key: string;
+  label: string;
+  kind: FieldKind;
+  value: number | string | boolean;
+}
+
 export interface TokenSheet {
   tokenId: string;
   /** The token's name as the GM's map shows it. */
@@ -93,6 +116,8 @@ export interface TokenSheet {
   sheet: PlayerSheet | null;
   /** The stat block as Atlas draws it (`sheetCards.ts`), shown in place of `sheet` where a page can; absent where Atlas draws none. */
   card?: SheetCard;
+  /** The values of the stat block this player may change; absent where they may change none. */
+  fields?: SheetField[];
 }
 
 /** A roll with advantage or disadvantage: Atlas's dice set rule for that side decides what it does (`diceAdvantage`). */
@@ -487,11 +512,26 @@ function isSheetResource(value: unknown): value is SheetResource {
     && (value.color === undefined || (typeof value.color === 'string' && HEX.test(value.color)));
 }
 
+/** A value a player's edit may carry. */
+export function isSheetEditValue(value: unknown): value is number | string | boolean {
+  return typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && value.length <= FIELD_LIMITS.text);
+}
+
+/** A list of editable fields as a sheets message carries them. */
+export function isSheetFields(value: unknown): value is SheetField[] {
+  return Array.isArray(value) && value.length <= FIELD_LIMITS.perToken && value.every((field) => isObject(field)
+    && typeof field.key === 'string' && field.key.length > 0 && field.key.length <= FIELD_LIMITS.key
+    && typeof field.label === 'string' && field.label.length <= FIELD_LIMITS.label
+    && (field.kind === 'number' || field.kind === 'text' || field.kind === 'boolean')
+    && isSheetEditValue(field.value));
+}
+
 export function isTokenSheets(value: unknown): value is TokenSheet[] {
   return Array.isArray(value) && value.length <= SHEET_LIMITS.tokens && value.every((entry) => isObject(entry)
     && isText(entry.tokenId, 128) && entry.tokenId.length > 0 && isTextOrNull(entry.name, SHEET_LIMITS.name)
     && Array.isArray(entry.resources) && entry.resources.length <= SHEET_LIMITS.resources && entry.resources.every(isSheetResource)
-    && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card)));
+    && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card))
+    && (entry.fields === undefined || isSheetFields(entry.fields)));
 }
 
 /** A resource colour as a sheet may carry it. */

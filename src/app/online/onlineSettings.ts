@@ -41,6 +41,8 @@ export interface OnlineSettings {
    * Obsidian's local storage on this device, never in `data.json` (`ConnectSettingsStore`).
    */
   table: StoredTable | null;
+  /** Whether players may change the values of their own sheets (the properties of their token's stat block note, where its template allows). */
+  playersEditSheets: boolean;
   /** Note properties that shared notes keep (all others are stripped; `atlas-share` always). */
   shareableProperties: string[];
 }
@@ -56,6 +58,7 @@ export const DEFAULT_ONLINE_SETTINGS: OnlineSettings = {
   rememberPlayerName: true,
   keepImages: true,
   table: null,
+  playersEditSheets: true,
   shareableProperties: ['tags', 'aliases'],
 };
 
@@ -119,6 +122,7 @@ export function resolveOnlineSettings(stored: unknown): OnlineSettings {
     rememberPlayerName: source.rememberPlayerName !== false,
     keepImages: source.keepImages !== false,
     table: validStoredTable(source.table),
+    playersEditSheets: source.playersEditSheets !== false,
     shareableProperties: Array.isArray(source.shareableProperties)
       ? source.shareableProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
         .map((key) => key.trim()).slice(0, 50)

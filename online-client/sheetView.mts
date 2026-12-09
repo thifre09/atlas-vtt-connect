@@ -6,7 +6,7 @@
  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
  */
-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
 import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
 import { iconElement } from './icons.mts';
 import { renderCard } from './cardView.mts';
@@ -21,6 +21,8 @@ export interface SheetViewOptions {
   toggleButton: HTMLButtonElement;
   /** Asks the GM to roll on the sheet of `tokenId`; false when it could not be sent. */
   onRoll(tokenId: string, roll: SheetRollRef): boolean;
+  /** Asks the GM to change an editable value of the sheet of `tokenId`; false when it could not be sent. Without it values are not offered for editing. */
+  onEdit?(tokenId: string, key: string, value: number | string | boolean): boolean;
   /** Whether this drawer's surface has the keyboard: inside Obsidian other panes' Escape must not close it. */
   active?: () => boolean;
   doc?: Document;
@@ -56,6 +58,8 @@ export class SheetView {
   private readonly listeners = new AbortController();
   /** The right-click menu of a roll, while it is open. */
   private menu: { element: HTMLElement; from: HTMLElement } | null = null;
+  /** A change of the sheets that came while a value was being typed: drawn once the typing stops, so it is not lost. */
+  private deferred = false;
 
   constructor(private readonly options: SheetViewOptions) {
     const { signal } = this.listeners;
@@ -74,6 +78,12 @@ export class SheetView {
     (options.doc ?? document).addEventListener('pointerdown', (event) => {
       if (this.menu && !this.menu.element.contains(event.target as Node)) this.closeMenu(false);
     }, { capture: true, signal });
+    options.body.addEventListener('focusout', () => {
+      // After the focus has moved on (to the next value, say): only when it left the fields for good.
+      queueMicrotask(() => {
+        if (this.deferred && !this.typing()) this.render();
+      });
+    }, { signal });
     options.panel.addEventListener('scroll', () => this.closeMenu(false), { capture: true, passive: true, signal });
   }
 
@@ -182,7 +192,19 @@ export class SheetView {
     if (refocus) menu.from.focus({ preventScroll: true });
   }
 
+  /** Whether a value of the sheet is being typed in now. */
+  private typing(): boolean {
+    const active = this.options.body.ownerDocument.activeElement;
+    return active instanceof HTMLElement && this.options.body.contains(active) && active.classList.contains('sheet-field-input');
+  }
+
   private render(): void {
+    // The GM's copy comes back after each edit: it must not wipe what is being typed.
+    if (this.typing()) {
+      this.deferred = true;
+      return;
+    }
+    this.deferred = false;
     this.closeMenu(false);
     const { tabs, body } = this.options;
     tabs.replaceChildren();
@@ -204,7 +226,65 @@ export class SheetView {
       (roll, label, title, advantage) => this.rollButton(entry.tokenId, roll, label, title, advantage),
       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
     ) : []));
+    const { onEdit } = this.options;
+    const editor = entry && onEdit ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => onEdit(entry.tokenId, key, value)) : null;
+    if (editor) body.append(editor);
   }
+}
+
+/**
+ * The values of a stat block the player may change, as inputs: a number, a short text or a tick. A value is sent when
+ * the input is left or Enter is pressed, and only when it changed; the GM decides, and the sheet that comes back is
+ * what the GM's note holds now (a refused value shows as it was).
+ */
+export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit: (key: string, value: number | string | boolean) => boolean): HTMLElement | null {
+  if (fields.length === 0) return null;
+  const box = doc.createElement('details');
+  box.className = 'sheet-fields';
+  const summary = doc.createElement('summary');
+  summary.textContent = 'Edit values';
+  box.append(summary);
+  for (const field of fields) {
+    const row = doc.createElement('label');
+    row.className = 'sheet-field';
+    const name = doc.createElement('span');
+    name.className = 'sheet-label';
+    name.textContent = field.label;
+    const input = doc.createElement('input');
+    input.className = 'sheet-field-input';
+    input.setAttribute('aria-label', field.label);
+    if (field.kind === 'boolean') {
+      input.type = 'checkbox';
+      input.checked = field.value === true;
+      input.addEventListener('change', () => { edit(field.key, input.checked); });
+    } else {
+      input.type = field.kind === 'number' ? 'number' : 'text';
+      if (field.kind === 'number') input.step = 'any';
+      input.value = String(field.value);
+      if (field.kind === 'text') input.maxLength = 500;
+      const commit = (): void => {
+        if (input.value === String(field.value)) return;
+        if (field.kind === 'number') {
+          const number = Number(input.value);
+          if (input.value.trim() === '' || !Number.isFinite(number)) {
+            input.value = String(field.value);
+            return;
+          }
+          edit(field.key, number);
+        } else edit(field.key, input.value);
+      };
+      input.addEventListener('change', commit);
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+    }
+    row.append(name, input);
+    box.append(row);
+  }
+  return box;
 }
 
 /** What a roll on the sheet is drawn as: a button that asks the GM to roll it, or plain text in a preview. */

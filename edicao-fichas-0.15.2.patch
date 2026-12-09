@@ -1,0 +1,808 @@
+diff --git a/manifest.json b/manifest.json
+index d175db7..0c22af5 100644
+--- a/manifest.json
++++ b/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "id": "atlas-vtt-connect",
+   "name": "Connect for Atlas VTT",
+-  "version": "0.15.1",
++  "version": "0.15.2",
+   "minAppVersion": "1.8.7",
+   "description": "Community build of Connect, not made, endorsed or supported by Atlas VTT, Atlas Online or the original author. Online play: host sessions, let players join from a web page or a tab, and share notes and maps. Needs Atlas VTT 0.15 or later.",
+   "author": "Bento's Grimoire of Things",
+diff --git a/online-client/main.mts b/online-client/main.mts
+index d751fa3..4ab0644 100644
+--- a/online-client/main.mts
++++ b/online-client/main.mts
+@@ -215,6 +215,7 @@ const sheets = new SheetView({
+   panel: element('sheet-panel'), body: element('sheet-body'), tabs: element('sheet-tabs'),
+   closeButton: element('sheet-close'), toggleButton: element('sheet-button'),
+   onRoll: (tokenId, roll) => session?.sendSheetRoll(tokenId, roll) ?? false,
++  onEdit: (tokenId, key, value) => session?.sendSheetEdit(tokenId, key, value) ?? false,
+ });
+ const diceLog = new DiceLogView({
+   panel: element('dice-log'), list: element('dice-log-list'), empty: element('dice-log-empty'),
+diff --git a/online-client/sheetView.mts b/online-client/sheetView.mts
+index c3d9c60..d3d9793 100644
+--- a/online-client/sheetView.mts
++++ b/online-client/sheetView.mts
+@@ -6,7 +6,7 @@
+  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
+  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
+  */
+-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
++import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+ import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
+ import { iconElement } from './icons.mts';
+ import { renderCard } from './cardView.mts';
+@@ -21,6 +21,8 @@ export interface SheetViewOptions {
+   toggleButton: HTMLButtonElement;
+   /** Asks the GM to roll on the sheet of `tokenId`; false when it could not be sent. */
+   onRoll(tokenId: string, roll: SheetRollRef): boolean;
++  /** Asks the GM to change an editable value of the sheet of `tokenId`; false when it could not be sent. Without it values are not offered for editing. */
++  onEdit?(tokenId: string, key: string, value: number | string | boolean): boolean;
+   /** Whether this drawer's surface has the keyboard: inside Obsidian other panes' Escape must not close it. */
+   active?: () => boolean;
+   doc?: Document;
+@@ -56,6 +58,8 @@ export class SheetView {
+   private readonly listeners = new AbortController();
+   /** The right-click menu of a roll, while it is open. */
+   private menu: { element: HTMLElement; from: HTMLElement } | null = null;
++  /** A change of the sheets that came while a value was being typed: drawn once the typing stops, so it is not lost. */
++  private deferred = false;
+ 
+   constructor(private readonly options: SheetViewOptions) {
+     const { signal } = this.listeners;
+@@ -74,6 +78,12 @@ export class SheetView {
+     (options.doc ?? document).addEventListener('pointerdown', (event) => {
+       if (this.menu && !this.menu.element.contains(event.target as Node)) this.closeMenu(false);
+     }, { capture: true, signal });
++    options.body.addEventListener('focusout', () => {
++      // After the focus has moved on (to the next value, say): only when it left the fields for good.
++      queueMicrotask(() => {
++        if (this.deferred && !this.typing()) this.render();
++      });
++    }, { signal });
+     options.panel.addEventListener('scroll', () => this.closeMenu(false), { capture: true, passive: true, signal });
+   }
+ 
+@@ -182,7 +192,19 @@ export class SheetView {
+     if (refocus) menu.from.focus({ preventScroll: true });
+   }
+ 
++  /** Whether a value of the sheet is being typed in now. */
++  private typing(): boolean {
++    const active = this.options.body.ownerDocument.activeElement;
++    return active instanceof HTMLElement && this.options.body.contains(active) && active.classList.contains('sheet-field-input');
++  }
++
+   private render(): void {
++    // The GM's copy comes back after each edit: it must not wipe what is being typed.
++    if (this.typing()) {
++      this.deferred = true;
++      return;
++    }
++    this.deferred = false;
+     this.closeMenu(false);
+     const { tabs, body } = this.options;
+     tabs.replaceChildren();
+@@ -204,7 +226,65 @@ export class SheetView {
+       (roll, label, title, advantage) => this.rollButton(entry.tokenId, roll, label, title, advantage),
+       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
+     ) : []));
++    const { onEdit } = this.options;
++    const editor = entry && onEdit ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => onEdit(entry.tokenId, key, value)) : null;
++    if (editor) body.append(editor);
++  }
++}
++
++/**
++ * The values of a stat block the player may change, as inputs: a number, a short text or a tick. A value is sent when
++ * the input is left or Enter is pressed, and only when it changed; the GM decides, and the sheet that comes back is
++ * what the GM's note holds now (a refused value shows as it was).
++ */
++export function fieldsEditor(fields: readonly SheetField[], doc: Document, edit: (key: string, value: number | string | boolean) => boolean): HTMLElement | null {
++  if (fields.length === 0) return null;
++  const box = doc.createElement('details');
++  box.className = 'sheet-fields';
++  const summary = doc.createElement('summary');
++  summary.textContent = 'Edit values';
++  box.append(summary);
++  for (const field of fields) {
++    const row = doc.createElement('label');
++    row.className = 'sheet-field';
++    const name = doc.createElement('span');
++    name.className = 'sheet-label';
++    name.textContent = field.label;
++    const input = doc.createElement('input');
++    input.className = 'sheet-field-input';
++    input.setAttribute('aria-label', field.label);
++    if (field.kind === 'boolean') {
++      input.type = 'checkbox';
++      input.checked = field.value === true;
++      input.addEventListener('change', () => { edit(field.key, input.checked); });
++    } else {
++      input.type = field.kind === 'number' ? 'number' : 'text';
++      if (field.kind === 'number') input.step = 'any';
++      input.value = String(field.value);
++      if (field.kind === 'text') input.maxLength = 500;
++      const commit = (): void => {
++        if (input.value === String(field.value)) return;
++        if (field.kind === 'number') {
++          const number = Number(input.value);
++          if (input.value.trim() === '' || !Number.isFinite(number)) {
++            input.value = String(field.value);
++            return;
++          }
++          edit(field.key, number);
++        } else edit(field.key, input.value);
++      };
++      input.addEventListener('change', commit);
++      input.addEventListener('keydown', (event) => {
++        if (event.key === 'Enter') {
++          event.preventDefault();
++          input.blur();
++        }
++      });
++    }
++    row.append(name, input);
++    box.append(row);
+   }
++  return box;
+ }
+ 
+ /** What a roll on the sheet is drawn as: a button that asks the GM to roll it, or plain text in a preview. */
+diff --git a/online-client/style.css b/online-client/style.css
+index 44f42bd..35fdf03 100644
+--- a/online-client/style.css
++++ b/online-client/style.css
+@@ -757,3 +757,10 @@ button:disabled { opacity: 0.5; cursor: default; }
+ 
+ /* A toolbar button whose face is a word (AR) rather than an icon. */
+ .tool-word { font-weight: 700; font-size: 13px; letter-spacing: 0.04em; line-height: 1; }
++
++/* Values of the sheet the player may change. */
++.sheet-fields { margin-top: 12px; border-top: 1px solid color-mix(in oklch, currentColor 18%, transparent); padding-top: 8px; }
++.sheet-fields > summary { cursor: pointer; font-weight: 600; }
++.sheet-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; align-items: center; margin-top: 6px; }
++.sheet-field-input[type="text"], .sheet-field-input[type="number"] { width: 100%; min-width: 0; box-sizing: border-box; }
++.sheet-field-input[type="checkbox"] { justify-self: start; }
+diff --git a/packages/atlas-host/src/sheets/sheetEdit.ts b/packages/atlas-host/src/sheets/sheetEdit.ts
+new file mode 100644
+index 0000000..1834356
+--- /dev/null
++++ b/packages/atlas-host/src/sheets/sheetEdit.ts
+@@ -0,0 +1,111 @@
++/**
++ * Which values of a stat block a player may change from their sheet, and whether an edit they ask for is one of them.
++ *
++ * Only a stat block made with an Atlas template (`atlas-template` in its note) can be edited: its values are the
++ * note's properties, which the GM's Obsidian can write. A Fantasy Statblocks creature lives in that plugin's data and
++ * a built-in template's values in Atlas's code, so they are never offered.
++ *
++ * What is offered is decided here, on the GM's copy, and an edit is judged again by the same list when it arrives:
++ * the player names a key and a value, never a place to write. A field the template hides from players or sets to
++ * `read` (Atlas 0.9's `players`) is never offered; a reserved key (images, links, template id…) never is; only plain
++ * values (a number, a short text, yes/no) are, never lists or records.
++ */
++import { FIELD_LIMITS, type FieldKind, type SheetField } from './sheets';
++import { isTemplatedStatblock, type TemplatedStatblock } from './templateSheets';
++
++export { FIELD_LIMITS, isSheetEditValue, isSheetFields, type FieldKind, type SheetField } from './sheets';
++
++type Rec = Record<string, unknown>;
++const isObject = (value: unknown): value is Rec => typeof value === 'object' && value !== null && !Array.isArray(value);
++
++/** Keys that are never a player's to change (the stat block's links, images and housekeeping). */
++const RESERVED = new Set(['image', 'token-image', 'token', 'statblock', 'statblock-link', 'layout', 'path', 'extends', 'bestiary', 'note',
++  'columns', 'mtime', 'monster', 'creature', 'aliases', 'cssclasses', 'cssclass', 'player', 'position', 'atlas-type', 'atlas-template', 'tags',
++  'atlas-share', 'name']);
++/** A key that is a plain property name: no path, no dots, no brackets. */
++const SAFE_KEY = /^[A-Za-z0-9_][A-Za-z0-9_ -]*$/;
++
++interface DeclaredField { key: string; label: string; type: string; formerKeys: string[] }
++
++function declared(template: unknown): Map<string, DeclaredField> {
++  const found = new Map<string, DeclaredField>();
++  if (!isObject(template) || !Array.isArray(template.fields)) return found;
++  for (const raw of template.fields) {
++    if (!isObject(raw) || typeof raw.key !== 'string' || !raw.key || found.has(raw.key)) continue;
++    found.set(raw.key, {
++      key: raw.key,
++      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : raw.key,
++      type: typeof raw.type === 'string' ? raw.type : 'text',
++      formerKeys: Array.isArray(raw.formerKeys) ? raw.formerKeys.filter((key): key is string => typeof key === 'string') : [],
++    });
++  }
++  return found;
++}
++
++/** What the template lets players do with a key: its own setting, else one of its former keys', else edit (nothing set). */
++function accessOf(template: unknown, field: DeclaredField | undefined, key: string): 'edit' | 'read' | 'hidden' {
++  const players = isObject(template) && isObject(template.players) ? template.players : null;
++  if (!players) return 'edit';
++  const keys = [key, ...(field?.formerKeys ?? [])];
++  for (const candidate of keys) {
++    if (!Object.hasOwn(players, candidate)) continue;
++    const stored = players[candidate];
++    return stored === 'edit' || stored === 'read' ? stored : 'hidden';
++  }
++  return 'edit';
++}
++
++function kindOf(value: unknown): FieldKind | null {
++  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= FIELD_LIMITS.number ? 'number' : null;
++  if (typeof value === 'boolean') return 'boolean';
++  if (typeof value === 'string') return value.length <= FIELD_LIMITS.text && !value.includes('\n') ? 'text' : null;
++  return null;
++}
++
++/** Image fields and the like are never editable, whatever the note holds. */
++const NEVER_TYPES = new Set(['image', 'script']);
++
++/**
++ * The values of `statblock` a player may change, in the note's order. Empty for anything but a template's stat block
++ * whose template was read (while it is not, nothing is offered: it may hide fields). A built-in template's note has
++ * no file template to read, so it offers nothing.
++ */
++export function editableFields(statblock: unknown): SheetField[] {
++  if (!isTemplatedStatblock(statblock)) return [];
++  const { template, fields } = statblock;
++  if (!isObject(template)) return [];
++  const known = declared(template);
++  const out: SheetField[] = [];
++  for (const [key, value] of Object.entries(fields)) {
++    if (RESERVED.has(key) || key.length > FIELD_LIMITS.key || !SAFE_KEY.test(key)) continue;
++    const field = known.get(key);
++    if (field && NEVER_TYPES.has(field.type)) continue;
++    if (accessOf(template, field, key) !== 'edit') continue;
++    const kind = kindOf(value);
++    if (!kind) continue;
++    out.push({ key, label: (field?.label ?? key).slice(0, FIELD_LIMITS.label), kind, value: value as SheetField['value'] });
++    if (out.length >= FIELD_LIMITS.perToken) break;
++  }
++  return out;
++}
++
++/**
++ * The value to write for an edit of `key`, as the note's own kind of value: null when the key is not one the player
++ * may change, or the value is not one of that kind (a number the player sent as text is read as a number).
++ */
++export function acceptedEdit(statblock: unknown, key: unknown, value: unknown): number | string | boolean | null {
++  if (typeof key !== 'string') return null;
++  const field = editableFields(statblock).find((candidate) => candidate.key === key);
++  if (!field) return null;
++  if (field.kind === 'boolean') return typeof value === 'boolean' ? value : null;
++  if (field.kind === 'number') {
++    const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
++    return typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= FIELD_LIMITS.number ? number : null;
++  }
++  return typeof value === 'string' && value.length <= FIELD_LIMITS.text && !/[\r\n]/.test(value) ? value : null;
++}
++
++/** The statblock's own check that it is one a note can hold values for (for the writer). */
++export function isEditableStatblock(statblock: unknown): statblock is TemplatedStatblock {
++  return isTemplatedStatblock(statblock) && isObject(statblock.template);
++}
+diff --git a/packages/atlas-host/src/sheets/sheets.ts b/packages/atlas-host/src/sheets/sheets.ts
+index b15d1b2..4818296 100644
+--- a/packages/atlas-host/src/sheets/sheets.ts
++++ b/packages/atlas-host/src/sheets/sheets.ts
+@@ -31,6 +31,8 @@ export const SHEET_LIMITS = {
+   resources: 6,
+   /** Rolls a player may ask for per second. */
+   rollsPerSecond: 2,
++  /** Edits of a sheet's values per player per second. */
++  editsPerSecond: 5,
+   /** The text of one roll in a trait's text, as the player clicked it. */
+   rollText: 200,
+ } as const;
+@@ -83,6 +85,27 @@ export interface PlayerSheet {
+   sections: SheetSection[];
+ }
+ 
++export const FIELD_LIMITS = {
++  /** Editable values per token in one sheets message. */
++  perToken: 40,
++  key: 64,
++  label: 60,
++  /** Characters of a text value. */
++  text: 500,
++  /** Numbers stay within this, either way. */
++  number: 1e9,
++} as const;
++
++export type FieldKind = 'number' | 'text' | 'boolean';
++
++/** One value of a stat block the player may change, as it is now (`sheetEdit.ts`). */
++export interface SheetField {
++  key: string;
++  label: string;
++  kind: FieldKind;
++  value: number | string | boolean;
++}
++
+ export interface TokenSheet {
+   tokenId: string;
+   /** The token's name as the GM's map shows it. */
+@@ -93,6 +116,8 @@ export interface TokenSheet {
+   sheet: PlayerSheet | null;
+   /** The stat block as Atlas draws it (`sheetCards.ts`), shown in place of `sheet` where a page can; absent where Atlas draws none. */
+   card?: SheetCard;
++  /** The values of the stat block this player may change; absent where they may change none. */
++  fields?: SheetField[];
+ }
+ 
+ /** A roll with advantage or disadvantage: Atlas's dice set rule for that side decides what it does (`diceAdvantage`). */
+@@ -487,11 +512,26 @@ function isSheetResource(value: unknown): value is SheetResource {
+     && (value.color === undefined || (typeof value.color === 'string' && HEX.test(value.color)));
+ }
+ 
++/** A value a player's edit may carry. */
++export function isSheetEditValue(value: unknown): value is number | string | boolean {
++  return typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && value.length <= FIELD_LIMITS.text);
++}
++
++/** A list of editable fields as a sheets message carries them. */
++export function isSheetFields(value: unknown): value is SheetField[] {
++  return Array.isArray(value) && value.length <= FIELD_LIMITS.perToken && value.every((field) => isObject(field)
++    && typeof field.key === 'string' && field.key.length > 0 && field.key.length <= FIELD_LIMITS.key
++    && typeof field.label === 'string' && field.label.length <= FIELD_LIMITS.label
++    && (field.kind === 'number' || field.kind === 'text' || field.kind === 'boolean')
++    && isSheetEditValue(field.value));
++}
++
+ export function isTokenSheets(value: unknown): value is TokenSheet[] {
+   return Array.isArray(value) && value.length <= SHEET_LIMITS.tokens && value.every((entry) => isObject(entry)
+     && isText(entry.tokenId, 128) && entry.tokenId.length > 0 && isTextOrNull(entry.name, SHEET_LIMITS.name)
+     && Array.isArray(entry.resources) && entry.resources.length <= SHEET_LIMITS.resources && entry.resources.every(isSheetResource)
+-    && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card)));
++    && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card))
++    && (entry.fields === undefined || isSheetFields(entry.fields)));
+ }
+ 
+ /** A resource colour as a sheet may carry it. */
+diff --git a/src/app/online/PlayerSession.ts b/src/app/online/PlayerSession.ts
+index bb2b99f..88289e9 100644
+--- a/src/app/online/PlayerSession.ts
++++ b/src/app/online/PlayerSession.ts
+@@ -258,6 +258,13 @@ export class PlayerSession {
+     return true;
+   }
+ 
++  /** Asks the GM to change one editable value of the player's own sheet; false when it cannot go. */
++  sendSheetEdit(tokenId: string, key: string, value: number | string | boolean): boolean {
++    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
++    this.link.send('control', encodeControl({ v: 1, type: 'sheet-edit', tokenId, key, value }));
++    return true;
++  }
++
+   /** Sends new points of this player's laser for the scene they have; false when it cannot go. */
+   sendLaser(points: readonly ScenePoint[], lifted: boolean, dt?: readonly number[], color?: string, size?: number): boolean {
+     const scene = this.inbox.scene;
+diff --git a/src/app/online/atlas/toolParts.ts b/src/app/online/atlas/toolParts.ts
+index 283d496..77bf4eb 100644
+--- a/src/app/online/atlas/toolParts.ts
++++ b/src/app/online/atlas/toolParts.ts
+@@ -82,6 +82,10 @@ export interface StatblockSource {
+   card?(token: Character): SheetCard | null | undefined;
+   /** Calls `listener` when stat blocks may read differently; returns the stop. */
+   onChange(listener: () => void): () => void;
++  /** Whether players may change values of their sheets now (the GM's setting); absent: never. */
++  editsAllowed?(): boolean;
++  /** Writes one property of a stat block's note; false when the note is not a template's stat block or cannot be written. */
++  write?(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
+ }
+ 
+ /**
+@@ -95,6 +99,7 @@ export function sheetHostPart(atlas: Pick<AtlasExtension, 'rules'>, statblocks:
+     readStatblock: (token) => statblocks?.read(token) ?? null,
+     ...(statblocks?.card ? { readCard: (token: Character) => statblocks.card?.(token) ?? null } : {}),
+     ...(statblocks ? { onStatblocksChanged: (listener: () => void) => statblocks.onChange(listener) } : {}),
++    ...(statblocks?.write && statblocks.editsAllowed ? { edits: { allowed: () => statblocks.editsAllowed?.() === true, write: (path: string, key: string, value: number | string | boolean) => statblocks.write?.(path, key, value) ?? Promise.resolve(false) } } : {}),
+     ...(rollFor ? { rollFor } : {}),
+   });
+ }
+diff --git a/src/app/online/onlineSettings.ts b/src/app/online/onlineSettings.ts
+index 5b9a0bf..282ae4a 100644
+--- a/src/app/online/onlineSettings.ts
++++ b/src/app/online/onlineSettings.ts
+@@ -41,6 +41,8 @@ export interface OnlineSettings {
+    * Obsidian's local storage on this device, never in `data.json` (`ConnectSettingsStore`).
+    */
+   table: StoredTable | null;
++  /** Whether players may change the values of their own sheets (the properties of their token's stat block note, where its template allows). */
++  playersEditSheets: boolean;
+   /** Note properties that shared notes keep (all others are stripped; `atlas-share` always). */
+   shareableProperties: string[];
+ }
+@@ -56,6 +58,7 @@ export const DEFAULT_ONLINE_SETTINGS: OnlineSettings = {
+   rememberPlayerName: true,
+   keepImages: true,
+   table: null,
++  playersEditSheets: true,
+   shareableProperties: ['tags', 'aliases'],
+ };
+ 
+@@ -119,6 +122,7 @@ export function resolveOnlineSettings(stored: unknown): OnlineSettings {
+     rememberPlayerName: source.rememberPlayerName !== false,
+     keepImages: source.keepImages !== false,
+     table: validStoredTable(source.table),
++    playersEditSheets: source.playersEditSheets !== false,
+     shareableProperties: Array.isArray(source.shareableProperties)
+       ? source.shareableProperties.filter((key): key is string => typeof key === 'string' && key.trim().length > 0 && key.length <= 64)
+         .map((key) => key.trim()).slice(0, 50)
+diff --git a/src/app/online/protocol.ts b/src/app/online/protocol.ts
+index 8372e99..829909d 100644
+--- a/src/app/online/protocol.ts
++++ b/src/app/online/protocol.ts
+@@ -10,7 +10,7 @@ import {
+ } from './scene/sceneValidation';
+ import type { BoardCamera, BoardCutscene, BoardExtras } from './scene/boardTypes';
+ import { isBoardCamera, isBoardCutscene, isBoardExtras, isBoardPart, isCutsceneKeyName, isCutsceneRunId, isCutscenePose } from './scene/boardValidation';
+-import { ADVANTAGE_SIDES, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
++import { ADVANTAGE_SIDES, isSheetEditValue, isSheetRollRef, isTokenSheets, type AdvantageSide, type SheetRollRef, type TokenSheet } from '../../../packages/atlas-host/src/sheets/sheets';
+ import { isPingPoint } from './tools/pings';
+ import { isArPose, type ArPose } from './tools/arViews';
+ import { isArTable, type ArSurvey } from './tools/arTable';
+@@ -128,6 +128,8 @@ export type ControlMessage =
+   | { v: 1; type: 'token-sheets'; entries: TokenSheet[] }
+   /** Player to GM: a roll from their own sheet, by where it is on it; the GM finds the formula on its own copy. */
+   | { v: 1; type: 'sheet-roll'; tokenId: string; roll: SheetRollRef }
++  /** Player to GM: a new value for one editable field of their own sheet (`sheetEdit.ts`); the GM judges it again and writes it to the note. */
++  | { v: 1; type: 'sheet-edit'; tokenId: string; key: string; value: number | string | boolean }
+   /** A ping at a world point of `sceneId`. Players send it without `from`; the GM relays it with `from` and the colour. */
+   | { v: 1; type: 'map-ping'; sceneId: string; x: number; y: number; from?: string; color?: string }
+   /**
+@@ -187,7 +189,7 @@ type Vec3 = { x: number; y: number; z: number };
+ 
+ /** What an admitted player may send besides `ping`, `pong` and `bye`; the GM drops every other type from a player. */
+ export const PLAYER_MESSAGE_TYPES: ReadonlySet<ControlMessage['type']> = new Set<ControlMessage['type']>([
+-  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
++  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
+ ]);
+ 
+ export type Decoded =
+@@ -251,6 +253,7 @@ const VALIDATORS: Record<ControlMessage['type'], (m: Fields) => boolean> = {
+     && (m.size === undefined || (isNumber(m.size) && m.size >= 8 && m.size <= 100)),
+   'token-sheets': (m) => isTokenSheets(m.entries),
+   'sheet-roll': (m) => isSceneId(m.tokenId) && isSheetRollRef(m.roll),
++  'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 64 && isSheetEditValue(m.value),
+   'map-template': (m) => isSceneId(m.sceneId) && [m.add, m.remove, m.clear].filter((part) => part !== undefined).length === 1
+     && (m.add === undefined || (typeof m.add === 'object' && m.add !== null && isTemplateDraft(m.add)))
+     && (m.remove === undefined || isTemplateId(m.remove)) && (m.clear === undefined || m.clear === true),
+diff --git a/src/app/online/tools/SheetHost.ts b/src/app/online/tools/SheetHost.ts
+index 74f4afd..7b47763 100644
+--- a/src/app/online/tools/SheetHost.ts
++++ b/src/app/online/tools/SheetHost.ts
+@@ -19,9 +19,10 @@ import type { SceneSession } from '../scene/sceneContracts';
+ import { admitted } from '../scene/slotAudience';
+ import type { SlotChange, SlotProjection } from '../scene/slotViews';
+ import { RateLimit } from '../rateLimit';
+-import { SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
++import { SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
+ import type { SheetRollExtras } from './DiceHost';
+ import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
++import { acceptedEdit, editableFields } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
+ import { buildPlayerSheet } from '../../../../packages/atlas-host/src/sheets/templateSheets';
+ import { cardRollFormula, type SheetCard } from '../../../../packages/atlas-host/src/sheets/sheetCards';
+ 
+@@ -44,6 +45,12 @@ export interface SheetHostOptions {
+   onStatblocksChanged?(listener: () => void): () => void;
+   /** Rolls a formula as the player's roll, named after the ability it was rolled from and with its side; false when refused. Without it sheets offer no rolls. */
+   rollFor?(player: SessionPlayer, formula: string, extras?: SheetRollExtras): boolean;
++  /**
++   * Lets players change the editable values of their own sheets (`sheetEdit.ts`): asked at each sheet and each edit,
++   * so the GM's switch acts at once. Writes one property of the stat block's note; false when it could not.
++   * Without it sheets are read-only.
++   */
++  edits?: { allowed(): boolean; write(notePath: string, key: string, value: number | string | boolean): Promise<boolean> };
+   now?: () => number;
+ }
+ 
+@@ -114,6 +121,7 @@ export class SheetHost implements SessionHandler {
+   private readonly sent = new Map<string, string>();
+   private readonly cache = new Map<string, { at: number; sheet: PlayerSheet | null }>();
+   private readonly limit = new RateLimit(SHEET_LIMITS.rollsPerSecond);
++  private readonly editLimit = new RateLimit(SHEET_LIMITS.editsPerSecond);
+ 
+   constructor(private readonly options: SheetHostOptions) {}
+ 
+@@ -149,6 +157,10 @@ export class SheetHost implements SessionHandler {
+   }
+ 
+   onMessage(player: SessionPlayer, message: ControlMessage): void {
++    if (message.type === 'sheet-edit') {
++      void this.edit(player, message);
++      return;
++    }
+     if (message.type !== 'sheet-roll' || !this.options.rollFor) return;
+     if (!this.options.control.controls(player.playerId, message.tokenId) || !this.limit.allow(player.playerId, this.now())) return;
+     const found = this.sheetRoll(player, message.tokenId, message.roll);
+@@ -159,6 +171,37 @@ export class SheetHost implements SessionHandler {
+     this.options.rollFor(player, found.formula, { abilityName: found.label, ...(side ? { advantage: side } : {}) });
+   }
+ 
++  /**
++   * A player's edit of one value of their own sheet: judged on the GM's own copy of the stat block (the key must be
++   * one the template lets players change, the value of that key's kind), then written to its note. The sheets that
++   * follow carry what the note holds, so a refused edit simply shows the old value.
++   */
++  private async edit(player: SessionPlayer, message: Extract<ControlMessage, { type: 'sheet-edit' }>): Promise<void> {
++    const { edits, control } = this.options;
++    if (!edits?.allowed() || !control.controls(player.playerId, message.tokenId) || !this.editLimit.allow(player.playerId, this.now())) return;
++    const scene = this.sceneOf(player.playerId);
++    const token = scene?.snapshot.objects.tokens[message.tokenId];
++    if (!scene || !isCharacter(token) || !Object.hasOwn(scene.shown, message.tokenId)) return;
++    const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
++    if (!path.toLowerCase().endsWith('.md')) return;
++    // Read afresh, never from the cache: what may be changed is what the template says now.
++    const value = acceptedEdit(this.read(token), message.key, message.value);
++    if (value === null) {
++      this.sendIfChanged(player.playerId, true);
++      return;
++    }
++    let written = false;
++    try {
++      written = await edits.write(path, message.key, value);
++    } catch (error) {
++      console.warn('[Atlas VTT Connect] Could not write a player\'s edit to the stat block:', error);
++    }
++    if (!written) console.warn('[Atlas VTT Connect] A player\'s edit of a stat block was not written.');
++    this.cache.clear();
++    // The note's cache catches up a moment later (and tells `onStatblocksChanged`); the player gets what is there now either way.
++    for (const playerId of admitted(this.options.session.getPlayers())) this.sendIfChanged(playerId, true);
++  }
++
+   /** The ability a roll of `player`'s sheet is named after, from the GM's own copy of it; null when they have no such roll. */
+   rollLabel(player: SessionPlayer, tokenId: string, roll: SheetRollRef): string | null {
+     return this.sheetRoll(player, tokenId, roll)?.label ?? null;
+@@ -194,7 +237,9 @@ export class SheetHost implements SessionHandler {
+   }
+ 
+   playersChanged(players: readonly SessionPlayer[]): void {
+-    this.limit.retain(new Set(players.map((player) => player.playerId)));
++    const known = new Set(players.map((player) => player.playerId));
++    this.limit.retain(known);
++    this.editLimit.retain(known);
+   }
+ 
+   private now(): number {
+@@ -240,6 +285,13 @@ export class SheetHost implements SessionHandler {
+     return sheet;
+   }
+ 
++  /** The values of the token's stat block the player may change; none while the GM has editing off or the note cannot be written. */
++  private fieldsOf(token: Character): SheetField[] {
++    if (!this.options.edits?.allowed()) return [];
++    const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
++    return path.toLowerCase().endsWith('.md') ? editableFields(this.read(token)) : [];
++  }
++
+   private cardOf(token: Character): SheetCard | null {
+     try {
+       return this.options.readCard?.(token) ?? null;
+@@ -261,17 +313,19 @@ export class SheetHost implements SessionHandler {
+       const token = scene.snapshot.objects.tokens[tokenId];
+       if (!Object.hasOwn(scene.shown, tokenId) || !isCharacter(token)) continue;
+       const card = this.cardOf(token);
+-      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}) });
++      const fields = this.fieldsOf(token);
++      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}), ...(fields.length > 0 ? { fields } : {}) });
+       if (entries.length >= SHEET_LIMITS.tokens) break;
+     }
+     return fitSheets(entries);
+   }
+ 
+-  private sendIfChanged(playerId: string): void {
++  /** Sends the player's sheets when they differ from what they have; `force` sends them even so (an edit refused leaves their input showing what they typed). */
++  private sendIfChanged(playerId: string, force = false): void {
+     const entries = this.sheetsOf(playerId);
+     if (entries === null) return;
+     const json = JSON.stringify(entries);
+-    if (this.sent.get(playerId) === json) return;
++    if (!force && this.sent.get(playerId) === json) return;
+     this.sent.set(playerId, json);
+     this.options.session.send(playerId, { v: 1, type: 'token-sheets', entries });
+   }
+diff --git a/src/connect/settingTab.ts b/src/connect/settingTab.ts
+index f384368..ccc44cc 100644
+--- a/src/connect/settingTab.ts
++++ b/src/connect/settingTab.ts
+@@ -69,7 +69,7 @@ export class ConnectSettingTab extends PluginSettingTab {
+   private rows(): SettingRow[] {
+     const notice = this.sharingNotice();
+     return [
+-      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.tableKeyRow(),
++      this.signalingRow(), this.addressRow(), this.keyRow(), this.relayRow(), this.pageRow(), this.sheetEditRow(), this.tableKeyRow(),
+       ...(notice ? [this.sharingRow(notice)] : []), this.propertiesRow(), this.imagesRow(), this.logRow(),
+     ];
+   }
+@@ -174,6 +174,19 @@ export class ConnectSettingTab extends PluginSettingTab {
+     };
+   }
+ 
++  private sheetEditRow(): SettingRow {
++    return {
++      name: 'Players edit their sheets',
++      desc: 'Players can change the values of the sheet of a token they control. The change is written to that stat block\'s note, only for the properties its template lets players edit (Atlas template notes only).',
++      aliases: ['sheet', 'edit', 'character', 'stat block', 'statblock'],
++      render: (setting) => {
++        setting.addToggle((toggle) => toggle
++          .setValue(this.settings.get().playersEditSheets)
++          .onChange((playersEditSheets) => this.settings.set({ playersEditSheets })));
++      },
++    };
++  }
++
+   private pageRow(): SettingRow {
+     return {
+       name: 'Player page',
+diff --git a/src/connect/startConnect.ts b/src/connect/startConnect.ts
+index 8747821..6758d89 100644
+--- a/src/connect/startConnect.ts
++++ b/src/connect/startConnect.ts
+@@ -67,7 +67,7 @@ async function startHosting(plugin: Plugin, api: AtlasApi, atlas: AtlasExtension
+   const board = tabletopBoard(plugin.app);
+   // Players see black while the curtain is down: Atlas 0.12's own (its player window bar) or Connect's command.
+   const curtain = new Curtain(plugin.app);
+-  const asAtlas = sessionDeps(atlas, { dice: need(api, atlas, 'dice'), lasers: need(api, atlas, 'lasers'), lighting: need(api, atlas, 'lighting'), tokens: need(api, atlas, 'tokens'), sceneTabs: api.has('scene-tabs'), statblocks: obsidianStatblocks(plugin.app) });
++  const asAtlas = sessionDeps(atlas, { dice: need(api, atlas, 'dice'), lasers: need(api, atlas, 'lasers'), lighting: need(api, atlas, 'lighting'), tokens: need(api, atlas, 'tokens'), sceneTabs: api.has('scene-tabs'), statblocks: obsidianStatblocks(plugin.app, { editsAllowed: () => options.settings.get().playersEditSheets }) });
+   const deps: Deps = {
+     ...asAtlas,
+     playerViewSettings: {
+diff --git a/src/connect/statblockSource.ts b/src/connect/statblockSource.ts
+index c72f807..ff2d450 100644
+--- a/src/connect/statblockSource.ts
++++ b/src/connect/statblockSource.ts
+@@ -3,14 +3,14 @@
+  * with Tabletop), and each note's card as Atlas draws it (`statblockCards.ts`): what players see where their page can
+  * show it, unless its template hides fields from players.
+  */
+-import type { App, EventRef } from 'obsidian';
++import { TFile, type App, type EventRef } from 'obsidian';
+ import type { Character } from '@atlas-vtt/api-types';
+ import type { StatblockSource } from '../app/online/atlas/toolParts';
+ import { linkedCreatures, notePath } from '../../packages/atlas-host/src/sheets/linkedCreature';
+ import { templateHidesFields } from '../../packages/atlas-host/src/sheets/templateSheets';
+ import { captureCard, cardKey, cardKeyParts, StatblockCards } from './statblockCards';
+ 
+-export function obsidianStatblocks(app: App): StatblockSource {
++export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boolean } = {}): StatblockSource {
+   const listeners = new Set<() => void>();
+   const notify = (): void => listeners.forEach((listener) => listener());
+   const cards = new StatblockCards((key) => {
+@@ -25,6 +25,17 @@ export function obsidianStatblocks(app: App): StatblockSource {
+     },
+   });
+   return {
++    ...(options.editsAllowed ? { editsAllowed: options.editsAllowed } : {}),
++    async write(path: string, key: string, value: number | string | boolean): Promise<boolean> {
++      const file = app.vault.getAbstractFileByPath(notePath(path));
++      // Only a note that is a template's stat block, only one plain property: never a link, an image or the template itself.
++      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
++      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return false;
++      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
++        frontmatter[key] = value;
++      });
++      return true;
++    },
+     read(token: Character): unknown {
+       return linked.read(token);
+     },
+diff --git a/tests/unit/online/sheetEdit.test.ts b/tests/unit/online/sheetEdit.test.ts
+new file mode 100644
+index 0000000..4e71d9e
+--- /dev/null
++++ b/tests/unit/online/sheetEdit.test.ts
+@@ -0,0 +1,70 @@
++import { describe, expect, it } from 'vitest';
++import { acceptedEdit, editableFields } from '../../../packages/atlas-host/src/sheets/sheetEdit';
++import { isTokenSheets } from '../../../packages/atlas-host/src/sheets/sheets';
++
++const template = (players?: Record<string, string>): unknown => ({
++  format: 'atlas-statblock-template', id: 't', layout: { blocks: [] },
++  fields: [
++    { key: 'hp', label: 'HP', type: 'number' },
++    { key: 'ac', label: 'AC', type: 'number', formerKeys: ['armor'] },
++    { key: 'notes', label: 'Notes', type: 'text' },
++    { key: 'portrait', label: 'Portrait', type: 'image' },
++    { key: 'secret', label: 'Secret', type: 'text' },
++  ],
++  ...(players ? { players } : {}),
++});
++const statblock = (players?: Record<string, string>, fields: Record<string, unknown> = {}): unknown => ({
++  atlasTemplate: 't', template: template(players),
++  fields: { name: 'Mira', hp: 12, ac: 14, notes: 'x', portrait: 'a.png', secret: 's', inspired: true, tags: ['a'], list: [1, 2], 'atlas-template': 't', ...fields },
++});
++
++describe('editableFields', () => {
++  it('offers plain values of a template with no player settings, never reserved keys, images or lists', () => {
++    expect(editableFields(statblock()).map((field) => field.key)).toEqual(['hp', 'ac', 'notes', 'secret', 'inspired']);
++  });
++  it('leaves out fields the template makes read-only or hidden', () => {
++    expect(editableFields(statblock({ hp: 'read', secret: 'hidden', ac: 'edit' })).map((field) => field.key)).toEqual(['ac', 'notes', 'inspired']);
++  });
++  it('treats a setting this does not know as hidden, and honours a former key', () => {
++    expect(editableFields(statblock({ hp: 'weird' })).map((field) => field.key)).not.toContain('hp');
++    expect(editableFields(statblock({ armor: 'read' })).map((field) => field.key)).not.toContain('ac');
++  });
++  it('offers nothing without a read template or for another kind of stat block', () => {
++    expect(editableFields({ atlasTemplate: 't', template: undefined, fields: { hp: 1 } })).toEqual([]);
++    expect(editableFields({ atlasTemplate: 'builtin:x', template: null, fields: { hp: 1 } })).toEqual([]);
++    expect(editableFields({ name: 'Goblin', hp: 7 })).toEqual([]);
++  });
++  it('skips keys that are paths', () => {
++    expect(editableFields(statblock(undefined, { 'a.b': 1, '__proto__x': 2, 'x[0]': 3 })).map((field) => field.key)).not.toContain('a.b');
++  });
++});
++
++describe('acceptedEdit', () => {
++  it('accepts a value of the field\'s own kind', () => {
++    expect(acceptedEdit(statblock(), 'hp', 30)).toBe(30);
++    expect(acceptedEdit(statblock(), 'hp', '30')).toBe(30);
++    expect(acceptedEdit(statblock(), 'notes', 'hello')).toBe('hello');
++    expect(acceptedEdit(statblock(), 'inspired', false)).toBe(false);
++  });
++  it('refuses a key that is not offered, or a value of another kind', () => {
++    expect(acceptedEdit(statblock({ hp: 'read' }), 'hp', 1)).toBeNull();
++    expect(acceptedEdit(statblock(), 'portrait', 'x.png')).toBeNull();
++    expect(acceptedEdit(statblock(), 'atlas-template', 'other')).toBeNull();
++    expect(acceptedEdit(statblock(), 'hp', 'many')).toBeNull();
++    expect(acceptedEdit(statblock(), 'hp', Number.POSITIVE_INFINITY)).toBeNull();
++    expect(acceptedEdit(statblock(), 'hp', 1e12)).toBeNull();
++    expect(acceptedEdit(statblock(), 'inspired', 'yes')).toBeNull();
++    expect(acceptedEdit(statblock(), 'notes', 'a\nb')).toBeNull();
++    expect(acceptedEdit(statblock(), 'notes', 'x'.repeat(501))).toBeNull();
++    expect(acceptedEdit(statblock(), 42, 1)).toBeNull();
++  });
++});
++
++describe('sheets message', () => {
++  it('carries fields and rejects malformed ones', () => {
++    const entry = { tokenId: 't1', name: 'Mira', resources: [], sheet: null };
++    expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'number', value: 3 }] }])).toBe(true);
++    expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'list', value: 3 }] }])).toBe(false);
++    expect(isTokenSheets([{ ...entry, fields: [{ key: 'hp', label: 'HP', kind: 'number', value: { a: 1 } }] }])).toBe(false);
++  });
++});
+diff --git a/versions.json b/versions.json
+index eb84db4..af184e8 100644
+--- a/versions.json
++++ b/versions.json
+@@ -1 +1,33 @@
+-{ "0.1.0-beta.1": "1.8.7", "0.1.0-beta.2": "1.8.7", "0.1.0-beta.3": "1.8.7", "0.1.0-beta.4": "1.8.7", "0.1.0-beta.5": "1.8.7", "0.1.0-beta.6": "1.8.7", "0.1.0": "1.8.7", "0.1.1": "1.8.7", "0.1.2": "1.8.7", "0.1.3": "1.8.7", "0.2.0-beta.1": "1.8.7", "0.2.0": "1.8.7", "0.3.0": "1.8.7", "0.4.0": "1.8.7", "0.5.0": "1.8.7", "0.6.0": "1.8.7", "0.6.1": "1.8.7", "0.6.2": "1.8.7", "0.7.0": "1.8.7", "0.8.0": "1.8.7", "0.8.1": "1.8.7", "0.8.2": "1.8.7", "0.9.0": "1.8.7", "0.10.0": "1.8.7", "0.11.0": "1.8.7", "0.12.0": "1.8.7", "0.13.0": "1.8.7", "0.14.0": "1.8.7", "0.15.0": "1.8.7", "0.15.1": "1.8.7" }
++{
++  "0.1.0-beta.1": "1.8.7",
++  "0.1.0-beta.2": "1.8.7",
++  "0.1.0-beta.3": "1.8.7",
++  "0.1.0-beta.4": "1.8.7",
++  "0.1.0-beta.5": "1.8.7",
++  "0.1.0-beta.6": "1.8.7",
++  "0.1.0": "1.8.7",
++  "0.1.1": "1.8.7",
++  "0.1.2": "1.8.7",
++  "0.1.3": "1.8.7",
++  "0.2.0-beta.1": "1.8.7",
++  "0.2.0": "1.8.7",
++  "0.3.0": "1.8.7",
++  "0.4.0": "1.8.7",
++  "0.5.0": "1.8.7",
++  "0.6.0": "1.8.7",
++  "0.6.1": "1.8.7",
++  "0.6.2": "1.8.7",
++  "0.7.0": "1.8.7",
++  "0.8.0": "1.8.7",
++  "0.8.1": "1.8.7",
++  "0.8.2": "1.8.7",
++  "0.9.0": "1.8.7",
++  "0.10.0": "1.8.7",
++  "0.11.0": "1.8.7",
++  "0.12.0": "1.8.7",
++  "0.13.0": "1.8.7",
++  "0.14.0": "1.8.7",
++  "0.15.0": "1.8.7",
++  "0.15.1": "1.8.7",
++  "0.15.2": "1.8.7"
++}

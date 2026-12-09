@@ -258,6 +258,13 @@ export class PlayerSession {
     return true;
   }
 
+  /** Asks the GM to change one editable value of the player's own sheet; false when it cannot go. */
+  sendSheetEdit(tokenId: string, key: string, value: number | string | boolean): boolean {
+    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
+    this.link.send('control', encodeControl({ v: 1, type: 'sheet-edit', tokenId, key, value }));
+    return true;
+  }
+
   /** Sends new points of this player's laser for the scene they have; false when it cannot go. */
   sendLaser(points: readonly ScenePoint[], lifted: boolean, dt?: readonly number[], color?: string, size?: number): boolean {
     const scene = this.inbox.scene;

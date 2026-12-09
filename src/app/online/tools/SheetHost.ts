@@ -19,9 +19,10 @@ import type { SceneSession } from '../scene/sceneContracts';
 import { admitted } from '../scene/slotAudience';
 import type { SlotChange, SlotProjection } from '../scene/slotViews';
 import { RateLimit } from '../rateLimit';
-import { SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
+import { SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetField, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
 import type { SheetRollExtras } from './DiceHost';
 import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
+import { acceptedEdit, editableFields } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
 import { buildPlayerSheet } from '../../../../packages/atlas-host/src/sheets/templateSheets';
 import { cardRollFormula, type SheetCard } from '../../../../packages/atlas-host/src/sheets/sheetCards';
 
@@ -44,6 +45,12 @@ export interface SheetHostOptions {
   onStatblocksChanged?(listener: () => void): () => void;
   /** Rolls a formula as the player's roll, named after the ability it was rolled from and with its side; false when refused. Without it sheets offer no rolls. */
   rollFor?(player: SessionPlayer, formula: string, extras?: SheetRollExtras): boolean;
+  /**
+   * Lets players change the editable values of their own sheets (`sheetEdit.ts`): asked at each sheet and each edit,
+   * so the GM's switch acts at once. Writes one property of the stat block's note; false when it could not.
+   * Without it sheets are read-only.
+   */
+  edits?: { allowed(): boolean; write(notePath: string, key: string, value: number | string | boolean): Promise<boolean> };
   now?: () => number;
 }
 
@@ -114,6 +121,7 @@ export class SheetHost implements SessionHandler {
   private readonly sent = new Map<string, string>();
   private readonly cache = new Map<string, { at: number; sheet: PlayerSheet | null }>();
   private readonly limit = new RateLimit(SHEET_LIMITS.rollsPerSecond);
+  private readonly editLimit = new RateLimit(SHEET_LIMITS.editsPerSecond);
 
   constructor(private readonly options: SheetHostOptions) {}
 
@@ -149,6 +157,10 @@ export class SheetHost implements SessionHandler {
   }
 
   onMessage(player: SessionPlayer, message: ControlMessage): void {
+    if (message.type === 'sheet-edit') {
+      void this.edit(player, message);
+      return;
+    }
     if (message.type !== 'sheet-roll' || !this.options.rollFor) return;
     if (!this.options.control.controls(player.playerId, message.tokenId) || !this.limit.allow(player.playerId, this.now())) return;
     const found = this.sheetRoll(player, message.tokenId, message.roll);
@@ -157,6 +169,37 @@ export class SheetHost implements SessionHandler {
     // The word goes with the roll as its side, not in the formula, so an Atlas before 0.18 (which does not read it) rolls it too.
     const side = combinedSide(found.written, message.roll.side ?? null);
     this.options.rollFor(player, found.formula, { abilityName: found.label, ...(side ? { advantage: side } : {}) });
+  }
+
+  /**
+   * A player's edit of one value of their own sheet: judged on the GM's own copy of the stat block (the key must be
+   * one the template lets players change, the value of that key's kind), then written to its note. The sheets that
+   * follow carry what the note holds, so a refused edit simply shows the old value.
+   */
+  private async edit(player: SessionPlayer, message: Extract<ControlMessage, { type: 'sheet-edit' }>): Promise<void> {
+    const { edits, control } = this.options;
+    if (!edits?.allowed() || !control.controls(player.playerId, message.tokenId) || !this.editLimit.allow(player.playerId, this.now())) return;
+    const scene = this.sceneOf(player.playerId);
+    const token = scene?.snapshot.objects.tokens[message.tokenId];
+    if (!scene || !isCharacter(token) || !Object.hasOwn(scene.shown, message.tokenId)) return;
+    const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
+    if (!path.toLowerCase().endsWith('.md')) return;
+    // Read afresh, never from the cache: what may be changed is what the template says now.
+    const value = acceptedEdit(this.read(token), message.key, message.value);
+    if (value === null) {
+      this.sendIfChanged(player.playerId, true);
+      return;
+    }
+    let written = false;
+    try {
+      written = await edits.write(path, message.key, value);
+    } catch (error) {
+      console.warn('[Atlas VTT Connect] Could not write a player\'s edit to the stat block:', error);
+    }
+    if (!written) console.warn('[Atlas VTT Connect] A player\'s edit of a stat block was not written.');
+    this.cache.clear();
+    // The note's cache catches up a moment later (and tells `onStatblocksChanged`); the player gets what is there now either way.
+    for (const playerId of admitted(this.options.session.getPlayers())) this.sendIfChanged(playerId, true);
   }
 
   /** The ability a roll of `player`'s sheet is named after, from the GM's own copy of it; null when they have no such roll. */
@@ -194,7 +237,9 @@ export class SheetHost implements SessionHandler {
   }
 
   playersChanged(players: readonly SessionPlayer[]): void {
-    this.limit.retain(new Set(players.map((player) => player.playerId)));
+    const known = new Set(players.map((player) => player.playerId));
+    this.limit.retain(known);
+    this.editLimit.retain(known);
   }
 
   private now(): number {
@@ -240,6 +285,13 @@ export class SheetHost implements SessionHandler {
     return sheet;
   }
 
+  /** The values of the token's stat block the player may change; none while the GM has editing off or the note cannot be written. */
+  private fieldsOf(token: Character): SheetField[] {
+    if (!this.options.edits?.allowed()) return [];
+    const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
+    return path.toLowerCase().endsWith('.md') ? editableFields(this.read(token)) : [];
+  }
+
   private cardOf(token: Character): SheetCard | null {
     try {
       return this.options.readCard?.(token) ?? null;
@@ -261,17 +313,19 @@ export class SheetHost implements SessionHandler {
       const token = scene.snapshot.objects.tokens[tokenId];
       if (!Object.hasOwn(scene.shown, tokenId) || !isCharacter(token)) continue;
       const card = this.cardOf(token);
-      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}) });
+      const fields = this.fieldsOf(token);
+      entries.push({ tokenId, name: displayName(token), resources: resourcesOf(token, definitions), sheet: this.sheetOf(token), ...(card ? { card } : {}), ...(fields.length > 0 ? { fields } : {}) });
       if (entries.length >= SHEET_LIMITS.tokens) break;
     }
     return fitSheets(entries);
   }
 
-  private sendIfChanged(playerId: string): void {
+  /** Sends the player's sheets when they differ from what they have; `force` sends them even so (an edit refused leaves their input showing what they typed). */
+  private sendIfChanged(playerId: string, force = false): void {
     const entries = this.sheetsOf(playerId);
     if (entries === null) return;
     const json = JSON.stringify(entries);
-    if (this.sent.get(playerId) === json) return;
+    if (!force && this.sent.get(playerId) === json) return;
     this.sent.set(playerId, json);
     this.options.session.send(playerId, { v: 1, type: 'token-sheets', entries });
   }
