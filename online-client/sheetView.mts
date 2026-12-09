@@ -226,8 +226,9 @@ export class SheetView {
       (roll, label, title, advantage) => this.rollButton(entry.tokenId, roll, label, title, advantage),
       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
     ) : []));
-    const { onEdit } = this.options;
-    const editor = entry && onEdit ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => onEdit(entry.tokenId, key, value)) : null;
+    const editor = entry && this.options.onEdit
+      ? fieldsEditor(entry.fields ?? [], body.ownerDocument, (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false)
+      : null;
     if (editor) body.append(editor);
   }
 }
