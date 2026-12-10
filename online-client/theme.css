@@ -1,0 +1,169 @@
+/* online-client/theme.css
+ * The players' page by lantern light: always dark, loaded after style.css and atlas-initiative.css so it only has to
+ * restate their tokens and the few rules that hard-code a colour. Surfaces climb in tone (ink, table, raised) instead of
+ * relying on borders; the one warm colour, lantern amber, marks what can be acted on (primary buttons, the active tool,
+ * dice links, the sheet's section titles); teal says "fine", rust says "hurt". Panel titles and the character's name
+ * are set in a book serif, everything one reads at a glance (numbers, buttons, labels) in the system sans.
+ */
+:root {
+  color-scheme: dark;
+  --ink: #0e1017;
+  --table: #171a24;
+  --raised: #20243a;
+  --lantern: #e8ac4e;
+  --on-accent: #1b1204;
+  --teal: #5cc9a7;
+  --rust: #e2685d;
+
+  --bg: var(--ink); --card: var(--table); --bar: color-mix(in oklch, var(--table) 92%, transparent);
+  --text: #ece6d8; --muted: #9ba0b3; --border: #2b3045; --accent: var(--lantern);
+  --hover: rgba(236, 230, 216, 0.09);
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 34px rgba(3, 4, 9, 0.6);
+  --color-green: var(--teal);
+  --text-on-accent: var(--on-accent);
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius: 12px;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: var(--ink); --card: var(--table); --text: #ece6d8; --muted: #9ba0b3; --border: #2b3045; }
+}
+
+body { background: var(--ink); font-family: var(--font-ui); -webkit-font-smoothing: antialiased; }
+::selection { background: color-mix(in oklch, var(--lantern) 35%, transparent); }
+:focus-visible { outline-color: var(--lantern); }
+
+/* Join screen: a lantern glow over the table, the card lifted out of it. */
+.screen {
+  background:
+    radial-gradient(60rem 36rem at 50% -8%, color-mix(in oklch, var(--lantern) 16%, transparent), transparent 62%),
+    radial-gradient(40rem 30rem at 100% 100%, color-mix(in oklch, #5b6bd6 14%, transparent), transparent 70%),
+    var(--ink);
+}
+.card {
+  gap: 16px; padding: 32px 28px; border-radius: 20px; border-color: color-mix(in oklch, var(--lantern) 22%, var(--border));
+  background: linear-gradient(180deg, color-mix(in oklch, var(--raised) 70%, var(--table)), var(--table) 40%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 24px 60px -12px rgba(3, 4, 9, 0.7);
+}
+/* The one mark: a d20 drawn with the lantern's light, the only ornament on the page. */
+.mark { width: 52px; height: 52px; color: var(--lantern); filter: drop-shadow(0 0 14px color-mix(in oklch, var(--lantern) 55%, transparent)); }
+.mark path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.mark .faint { stroke-opacity: 0.45; }
+h1 { font-family: var(--font-display); font-size: 30px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; }
+h2 { font-family: var(--font-display); font-weight: 600; }
+form { gap: 10px; }
+label { color: var(--muted); font-size: 14px; }
+input:not([type="checkbox"]):not([type="file"]), textarea {
+  min-height: var(--target); padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--ink); color: var(--text); transition: border-color 120ms, box-shadow 120ms;
+}
+input:not([type="checkbox"]):not([type="file"]):focus, textarea:focus {
+  outline: none; border-color: var(--lantern); box-shadow: 0 0 0 3px color-mix(in oklch, var(--lantern) 24%, transparent);
+}
+input[type="checkbox"] { accent-color: var(--lantern); }
+button { background: var(--lantern); color: var(--on-accent); border-radius: 10px; font-weight: 650; transition: filter 120ms, transform 120ms; }
+button:hover:not(:disabled) { filter: brightness(1.08); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button.secondary { background: var(--raised); color: var(--text); border-color: var(--border); }
+button.secondary:hover:not(:disabled) { filter: brightness(1.25); }
+#status { line-height: 1.45; }
+.loader { border-color: var(--border); border-top-color: var(--lantern); }
+.links { color: color-mix(in oklch, var(--muted) 85%, transparent); }
+.links a { text-decoration-color: color-mix(in oklch, var(--muted) 50%, transparent); text-underline-offset: 3px; }
+.links a:hover { color: var(--text); }
+
+/* The table: floating surfaces are the raised tone, with a soft lit edge. */
+.table { background: var(--ink); }
+.top-pill, .toolbar, .toolbar-menu, .dice-tray, .move-notice, .hover-card, .statblock-preview {
+  background: color-mix(in oklch, var(--table) 94%, transparent); border-color: color-mix(in oklch, var(--text) 11%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.session-name { font-family: var(--font-display); font-size: 15px; font-weight: 600; }
+.connection::before { background: var(--lantern); box-shadow: 0 0 0 3px color-mix(in oklch, var(--lantern) 22%, transparent); }
+.connection[data-state="ok"]::before { background: var(--teal); box-shadow: 0 0 0 3px color-mix(in oklch, var(--teal) 22%, transparent); }
+.icon-button { border-radius: 10px; }
+.tool-button { border-radius: 10px; }
+.tool-button.is-active, .tool-button.is-active:hover { background: var(--lantern); color: var(--on-accent); box-shadow: 0 0 18px color-mix(in oklch, var(--lantern) 35%, transparent); }
+.tray-count, .dice-card-avatar { background: var(--lantern); color: var(--on-accent); }
+.segmented { background: var(--ink); border-color: var(--border); }
+.segmented-option[aria-pressed="true"] { background: var(--lantern); color: var(--on-accent); }
+.menu-entry:hover { background: var(--hover); }
+
+/* Side panels: the menu, the sheets, the dice log and notes. */
+.menu, .sheet-panel, .dice-log {
+  background: linear-gradient(180deg, color-mix(in oklch, var(--raised) 55%, var(--table)), var(--table) 220px);
+  border-color: color-mix(in oklch, var(--text) 10%, transparent); box-shadow: 0 0 60px rgba(3, 4, 9, 0.55);
+}
+.menu ul, .menu ol { background: color-mix(in oklch, var(--ink) 55%, transparent); border-color: var(--border); border-radius: var(--radius); }
+.sheet-header h2, .dice-log-header h2, .menu-header h2 {
+  color: var(--text); font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: 0; text-transform: none;
+}
+.dice-entry { background: color-mix(in oklch, var(--ink) 45%, transparent); border-color: var(--border); border-radius: var(--radius); }
+
+/* The sheet: the name in the book face, numbers as tiles, section titles in amber. */
+.sheet-tabs { gap: 6px; }
+.sheet-tab { background: var(--raised); border-color: var(--border); border-radius: 999px; color: var(--muted); font-weight: 600; }
+.sheet-tab[aria-pressed="true"] { background: var(--lantern); border-color: var(--lantern); color: var(--on-accent); }
+.sheet-body { gap: 10px; font-size: 14.5px; }
+.sheet-name { font-family: var(--font-display); font-size: 24px; font-weight: 600; line-height: 1.2; }
+.sheet-subtitle, .sheet-empty { font-family: var(--font-display); color: var(--muted); }
+.sheet-numbers {
+  padding: 10px 12px; gap: 6px; border-color: var(--border); border-radius: var(--radius);
+  background: color-mix(in oklch, var(--ink) 55%, transparent);
+}
+.sheet-number-name { color: var(--muted); }
+.sheet-number-value { font-size: 16px; }
+.sheet-gauge-track { height: 8px; background: color-mix(in oklch, var(--text) 12%, transparent); }
+.sheet-gauge-fill { border-radius: inherit; background: var(--teal); }
+.sheet-stats { gap: 6px; }
+.sheet-stat {
+  padding: 8px 0 6px; border-color: var(--border); border-radius: var(--radius);
+  background: color-mix(in oklch, var(--ink) 55%, transparent);
+}
+.sheet-stat-name { color: var(--muted); font-size: 12px; }
+.sheet-stat-score { font-size: 17px; font-variant-numeric: tabular-nums; }
+.sheet-section {
+  margin-top: 10px !important; padding-bottom: 4px; border-bottom-color: color-mix(in oklch, var(--lantern) 28%, var(--border));
+  color: var(--lantern); font-family: var(--font-display); font-size: 17px; font-weight: 600; letter-spacing: 0; text-transform: none;
+}
+.sheet-label { color: var(--muted); }
+.sheet-roll { color: var(--lantern); text-decoration-color: color-mix(in oklch, var(--lantern) 45%, transparent); }
+.sheet-roll:hover, .sheet-roll:focus-visible { background: color-mix(in oklch, var(--lantern) 16%, transparent); }
+
+/* Editing the sheet. */
+.sheet-fields { margin-top: 16px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in oklch, var(--ink) 45%, transparent); }
+.sheet-fields > summary { font-family: var(--font-display); font-size: 16px; color: var(--lantern); list-style: none; }
+.sheet-fields > summary::-webkit-details-marker { display: none; }
+.sheet-fields > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sheet-fields > summary::before {
+  content: ""; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform 140ms;
+}
+.sheet-fields[open] > summary::before { transform: rotate(45deg); }
+.sheet-field { gap: 10px; margin-top: 8px; }
+.sheet-field .sheet-label { font-size: 13px; overflow-wrap: anywhere; }
+.sheet-field:has(input[type="file"]) { grid-template-columns: 1fr; gap: 6px; }
+.sheet-field-input[type="text"], .sheet-field-input[type="number"], textarea.sheet-field-input { padding: 8px 10px; min-height: 36px; border-radius: 8px; font-size: 14px; }
+textarea.sheet-field-input { resize: vertical; line-height: 1.4; }
+.sheet-field input[type="file"] { color: var(--muted); font-size: 13px; }
+.sheet-field input[type="file"]::file-selector-button {
+  margin-right: 10px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text); font: inherit; cursor: pointer;
+}
+.sheet-field-item { margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.sheet-field-button {
+  min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--raised); color: var(--text); font-size: 13px; font-weight: 600;
+}
+.sheet-field-adds .sheet-field-button { color: var(--lantern); border-color: color-mix(in oklch, var(--lantern) 35%, var(--border)); }
+.sheet-field-item .sheet-field-button:hover { color: var(--rust); border-color: color-mix(in oklch, var(--rust) 50%, var(--border)); }
+
+/* Notes and the handout read like pages. */
+.note-body { font-family: var(--font-display); font-size: 15.5px; line-height: 1.6; }
+.note-body h3, .note-body h4, .note-body h5, .note-body h6 { font-family: var(--font-display); color: var(--lantern); }
+.note-panel .sheet-header h2 { font-size: 20px; }
+
+/* Scrollbars, quiet. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in oklch, var(--text) 22%, transparent) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  button, input, .sheet-fields > summary::before { transition: none; }
+}

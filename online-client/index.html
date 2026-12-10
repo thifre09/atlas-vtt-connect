@@ -3,16 +3,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <!-- Defence in depth (GitHub Pages sets no headers). connect-src stays broad: the join link names the signalling server, which may be a plain http/ws one on a LAN. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https: wss: http: ws: blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Atlas VTT · Join</title>
+  <meta name="theme-color" content="#0e1017">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./atlas-initiative.css">
+  <link rel="stylesheet" href="./theme.css">
 </head>
 <body>
   <div id="screen" class="screen">
     <main class="card">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <path d="M24 3 42 13.5v21L24 45 6 34.5v-21z"/>
+        <path d="M24 3 24 45M6 13.5 42 34.5M42 13.5 6 34.5" class="faint"/>
+        <path d="M24 15 33.5 31.5h-19z"/>
+      </svg>
       <h1>Join the table</h1>
       <form id="join" hidden>
         <label for="name">Your name</label>
