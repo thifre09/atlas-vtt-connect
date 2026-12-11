@@ -65,6 +65,8 @@ export class SheetView {
   private menu: { element: HTMLElement; from: HTMLElement } | null = null;
   /** A change of the sheets that came while a value was being typed: drawn once the typing stops, so it is not lost. */
   private deferred = false;
+  /** Whether the "Edit sheet" section is open: the sheets are drawn again after every change, and it must not close on the player. */
+  private editorOpen = false;
 
   constructor(private readonly options: SheetViewOptions) {
     const { signal } = this.listeners;
@@ -211,7 +213,8 @@ export class SheetView {
     }
     this.deferred = false;
     this.closeMenu(false);
-    const { tabs, body } = this.options;
+    const { tabs, body, panel } = this.options;
+    const scrolled = panel.scrollTop;
     tabs.replaceChildren();
     tabs.hidden = this.entries.length < 2;
     for (const entry of this.entries) {
@@ -236,9 +239,13 @@ export class SheetView {
         edit: (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false,
         list: (key, op, index) => this.options.onList?.(entry.tokenId, key, op, index) ?? false,
         image: (mime, data) => this.options.onImage?.(entry.tokenId, mime, data) ?? false,
+        open: this.editorOpen,
+        onToggle: (open) => { this.editorOpen = open; },
       })
       : null;
     if (editor) body.append(editor);
+    // Drawn again, the panel would jump back to the top: it stays where the player was.
+    panel.scrollTop = scrolled;
   }
 }
 
@@ -246,6 +253,9 @@ export interface SheetEditHandlers {
   edit: (key: string, value: number | string | boolean) => boolean;
   list: (key: string, op: 'add' | 'remove', index?: number) => boolean;
   image: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean;
+  /** Whether the editor starts open, and where its opening and closing is told. */
+  open: boolean;
+  onToggle: (open: boolean) => void;
 }
 
 /**
@@ -260,6 +270,8 @@ export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image
   const edit = (key: string, value: number | string | boolean): boolean => handlers.edit(key, value);
   const box = doc.createElement('details');
   box.className = 'sheet-fields';
+  box.open = handlers.open;
+  box.addEventListener('toggle', () => { handlers.onToggle(box.open); });
   const summary = doc.createElement('summary');
   summary.textContent = 'Edit sheet';
   box.append(summary);
