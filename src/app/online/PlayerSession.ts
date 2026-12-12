@@ -272,6 +272,13 @@ export class PlayerSession {
     return true;
   }
 
+  /** Asks the GM to add a field of the player's own to their sheet; false when it cannot go. */
+  sendSheetCustom(tokenId: string, name: string, kind: 'text' | 'number' | 'boolean'): boolean {
+    if (this.finished || this.state.status !== 'admitted' || !this.link) return false;
+    this.link.send('control', encodeControl({ v: 1, type: 'sheet-custom', tokenId, name, kind }));
+    return true;
+  }
+
   /** Sends the GM a new picture for the player's own sheet (small, as base64); false when it cannot go. */
   sendSheetImage(tokenId: string, mime: 'image/webp' | 'image/png' | 'image/jpeg', data: string): boolean {
     if (this.finished || this.state.status !== 'admitted' || !this.link) return false;

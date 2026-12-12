@@ -132,6 +132,8 @@ export type ControlMessage =
   | { v: 1; type: 'sheet-edit'; tokenId: string; key: string; value: number | string | boolean }
   /** Player to GM: add an item to a list of their own sheet, or remove one (`index`). */
   | { v: 1; type: 'sheet-list'; tokenId: string; key: string; op: 'add' | 'remove'; index?: number }
+  /** Player to GM: a field of their own for their sheet (a name and the kind of value it holds). */
+  | { v: 1; type: 'sheet-custom'; tokenId: string; name: string; kind: 'text' | 'number' | 'boolean' }
   /** Player to GM: a new picture for their own sheet, small and as base64 (the GM checks what it is before it is kept). */
   | { v: 1; type: 'sheet-image'; tokenId: string; mime: (typeof SHEET_IMAGE_TYPES)[number]; data: string }
   /** A ping at a world point of `sceneId`. Players send it without `from`; the GM relays it with `from` and the colour. */
@@ -193,7 +195,7 @@ type Vec3 = { x: number; y: number; z: number };
 
 /** What an admitted player may send besides `ping`, `pong` and `bye`; the GM drops every other type from a player. */
 export const PLAYER_MESSAGE_TYPES: ReadonlySet<ControlMessage['type']> = new Set<ControlMessage['type']>([
-  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'sheet-list', 'sheet-image', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
+  'scene-resync', 'token-move', 'dice-roll', 'dice-result', 'laser', 'sheet-roll', 'sheet-edit', 'sheet-list', 'sheet-image', 'sheet-custom', 'map-ping', 'map-template', 'note-request', 'board-request', 'ar-view', 'ar-survey', 'map-spell', 'player-color', 'cutscene-ready',
 ]);
 
 export type Decoded =
@@ -259,6 +261,8 @@ const VALIDATORS: Record<ControlMessage['type'], (m: Fields) => boolean> = {
   'sheet-roll': (m) => isSceneId(m.tokenId) && isSheetRollRef(m.roll),
   'sheet-list': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128
     && (m.op === 'add' || m.op === 'remove') && (m.index === undefined || (typeof m.index === 'number' && Number.isInteger(m.index) && m.index >= 0 && m.index < 1000)),
+  'sheet-custom': (m) => isSceneId(m.tokenId) && typeof m.name === 'string' && m.name.trim().length > 0 && m.name.length <= 60 && !/[\r\n]/.test(m.name)
+    && (m.kind === 'text' || m.kind === 'number' || m.kind === 'boolean'),
   'sheet-image': (m) => isSceneId(m.tokenId) && SHEET_IMAGE_TYPES.some((mime) => mime === m.mime)
     && typeof m.data === 'string' && m.data.length > 0 && m.data.length <= IMAGE_LIMITS.encoded && /^[A-Za-z0-9+/]+={0,2}$/.test(m.data),
   'sheet-edit': (m) => isSceneId(m.tokenId) && typeof m.key === 'string' && m.key.length > 0 && m.key.length <= 128 && isSheetEditValue(m.value),

@@ -6,7 +6,7 @@
 import { TFile, type App, type EventRef } from 'obsidian';
 import type { Character } from '@atlas-vtt/api-types';
 import type { StatblockSource } from '../app/online/atlas/toolParts';
-import { changeList, setFieldValue } from '../../packages/atlas-host/src/sheets/sheetEdit';
+import { addCustomField, changeList, setFieldValue, type CustomKind } from '../../packages/atlas-host/src/sheets/sheetEdit';
 import { linkedCreatures, notePath } from '../../packages/atlas-host/src/sheets/linkedCreature';
 import { templateHidesFields } from '../../packages/atlas-host/src/sheets/templateSheets';
 import { captureCard, cardKey, cardKeyParts, StatblockCards } from './statblockCards';
@@ -35,6 +35,15 @@ export function obsidianStatblocks(app: App, options: { editsAllowed?: () => boo
       let applied = false;
       await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
         applied = changeList(frontmatter, key, op, index);
+      });
+      return applied;
+    },
+    async addCustom(path: string, name: string, kind: CustomKind): Promise<boolean> {
+      const file = app.vault.getAbstractFileByPath(notePath(path));
+      if (!(file instanceof TFile) || file.extension !== 'md' || !linked.templated(file.path)) return false;
+      let applied = false;
+      await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        applied = addCustomField(frontmatter, name, kind);
       });
       return applied;
     },

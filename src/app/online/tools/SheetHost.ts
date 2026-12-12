@@ -22,7 +22,7 @@ import { RateLimit } from '../rateLimit';
 import { IMAGE_LIMITS, LIST_LIMITS, SHEET_LIMITS, sheetColor, type AdvantageSide, sheetRollFormula, sheetRollLabel, type PlayerSheet, type SheetResource, type SheetRollRef, type TokenSheet } from '../../../../packages/atlas-host/src/sheets/sheets';
 import type { SheetRollExtras } from './DiceHost';
 import { combinedSide, writtenSide } from '../../../../packages/atlas-shared/src/index';
-import { acceptedEdit, editableFields, editableLists, imageEditable } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
+import { acceptedEdit, customFieldsAllowed, editableFields, editableLists, imageEditable, validCustomName, type CustomKind } from '../../../../packages/atlas-host/src/sheets/sheetEdit';
 import { buildPlayerSheet } from '../../../../packages/atlas-host/src/sheets/templateSheets';
 import { cardRollFormula, type SheetCard } from '../../../../packages/atlas-host/src/sheets/sheetCards';
 
@@ -56,6 +56,8 @@ export interface SheetHostOptions {
     write(notePath: string, key: string, value: number | string | boolean): Promise<boolean>;
     /** Adds an item to a list of the note (`add`) or removes the one at `index`; false when it did not apply. */
     list?(notePath: string, key: string, op: 'add' | 'remove', index?: number): Promise<boolean>;
+    /** Adds a field of the player's own to the note's `custom-fields`; false when it did not apply. */
+    addCustom?(notePath: string, name: string, kind: CustomKind): Promise<boolean>;
     /** Players may send a new picture for their sheet: kept in the vault and set as the note's `image`. */
     images?: { allowed(): boolean; save(notePath: string, bytes: Uint8Array, extension: 'webp' | 'png' | 'jpg'): Promise<boolean> };
   };
@@ -206,6 +208,10 @@ export class SheetHost implements SessionHandler {
       void this.changeList(player, message);
       return;
     }
+    if (message.type === 'sheet-custom') {
+      void this.newCustom(player, message);
+      return;
+    }
     if (message.type === 'sheet-image') {
       void this.newImage(player, message);
       return;
@@ -283,6 +289,22 @@ export class SheetHost implements SessionHandler {
       }
     }
     if (!done) console.warn('[Atlas VTT Connect] A player\'s change of a stat block list was not made.');
+    this.refreshAll();
+  }
+
+  /** A player's own new field: allowed only where the sheet may hold them, written to the note's `custom-fields`. */
+  private async newCustom(player: SessionPlayer, message: Extract<ControlMessage, { type: 'sheet-custom' }>): Promise<void> {
+    const { edits, control } = this.options;
+    if (!edits?.addCustom || !edits.allowed() || !control.controls(player.playerId, message.tokenId) || !this.editLimit.allow(player.playerId, this.now())) return;
+    const own = this.ownSheet(player, message.tokenId);
+    if (!own || !validCustomName(message.name) || !customFieldsAllowed(this.read(own.token), undefined, edits.dmOnly?.() ?? [])) return;
+    let done = false;
+    try {
+      done = await edits.addCustom(own.path, message.name, message.kind);
+    } catch (error) {
+      console.warn('[Atlas VTT Connect] Could not add a field of a player to their stat block:', error);
+    }
+    if (!done) console.warn('[Atlas VTT Connect] A player\'s own field was not added.');
     this.refreshAll();
   }
 
@@ -396,7 +418,7 @@ export class SheetHost implements SessionHandler {
   }
 
   /** What the player may change of the token's stat block (values, lists, picture); nothing while the GM has editing off or the note cannot be written. */
-  private editsOf(token: Character): Pick<TokenSheet, 'fields' | 'lists' | 'image'> {
+  private editsOf(token: Character): Pick<TokenSheet, 'fields' | 'lists' | 'image' | 'custom'> {
     const { edits } = this.options;
     if (!edits?.allowed()) return {};
     const path = typeof token.statblockPath === 'string' ? token.statblockPath.split('#')[0] ?? '' : '';
@@ -406,7 +428,8 @@ export class SheetHost implements SessionHandler {
     const fields = editableFields(statblock, dmOnly);
     const lists = edits.list ? editableLists(statblock, dmOnly) : [];
     const image = edits.images?.allowed() === true && imageEditable(statblock, dmOnly);
-    return { ...(fields.length > 0 ? { fields } : {}), ...(lists.length > 0 ? { lists } : {}), ...(image ? { image } : {}) };
+    const custom = edits.addCustom !== undefined && customFieldsAllowed(statblock, undefined, dmOnly);
+    return { ...(fields.length > 0 ? { fields } : {}), ...(lists.length > 0 ? { lists } : {}), ...(image ? { image } : {}), ...(custom ? { custom } : {}) };
   }
 
   private cardOf(token: Character): SheetCard | null {

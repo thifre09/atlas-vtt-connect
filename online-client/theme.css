@@ -167,3 +167,20 @@ textarea.sheet-field-input { resize: vertical; line-height: 1.4; }
 @media (prefers-reduced-motion: reduce) {
   button, input, .sheet-fields > summary::before { transition: none; }
 }
+
+/* My fields: the player's own, in view like the sheet's numbers. */
+.sheet-custom { display: grid; gap: 8px; }
+.sheet-custom-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.sheet-custom-name { color: var(--muted); font-weight: 600; }
+.sheet-custom-value[type="checkbox"] { justify-self: start; }
+.sheet-custom-remove { min-width: 32px; padding: 4px 0; color: var(--muted); font-size: 16px; line-height: 1; }
+.sheet-custom-remove:hover { color: var(--rust); border-color: color-mix(in oklch, var(--rust) 50%, var(--border)); }
+.sheet-custom-add { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; margin-top: 4px; }
+.sheet-custom-add select.sheet-field-input {
+  min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--ink); color: var(--text); font: inherit; font-size: 14px;
+}
+.sheet-custom-add .sheet-field-button { color: var(--lantern); border-color: color-mix(in oklch, var(--lantern) 35%, var(--border)); }
+@media (max-width: 420px) {
+  .sheet-custom-add { grid-template-columns: 1fr 1fr; }
+  .sheet-custom-add input { grid-column: 1 / -1; }
+}

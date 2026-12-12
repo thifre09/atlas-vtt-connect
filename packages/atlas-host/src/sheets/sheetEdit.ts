@@ -11,7 +11,7 @@
  * images), a field the template hides from players or sets to `read` (Atlas 0.9's `players`), and anything under a
  * property the GM listed as DM-only (any property of that name, at any depth). List items cannot be added or removed.
  */
-import { FIELD_LIMITS, LIST_LIMITS, type FieldKind, type SheetField, type SheetList } from './sheets';
+import { CUSTOM_KEY, CUSTOM_LIMITS, FIELD_LIMITS, LIST_LIMITS, type FieldKind, type SheetField, type SheetList } from './sheets';
 import { isTemplatedStatblock, type TemplatedStatblock } from './templateSheets';
 
 export { FIELD_LIMITS, isSheetEditValue, isSheetFields, type FieldKind, type SheetField, type SheetList } from './sheets';
@@ -207,5 +207,40 @@ export function changeList(properties: unknown, key: string, op: 'add' | 'remove
   }
   if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= at.length) return false;
   at.splice(index, 1);
+  return true;
+}
+
+/** The kinds of value a player's own field may hold, and what a new one starts as. */
+export const CUSTOM_KINDS = ['text', 'number', 'boolean'] as const;
+export type CustomKind = (typeof CUSTOM_KINDS)[number];
+const CUSTOM_START: Record<CustomKind, string | number | boolean> = { text: '', number: 0, boolean: false };
+
+/** A name for a player's own field: one line, not empty, not long. */
+export function validCustomName(name: unknown): name is string {
+  return typeof name === 'string' && name.trim().length > 0 && name.length <= CUSTOM_LIMITS.name && !/[\r\n]/.test(name);
+}
+
+/**
+ * Whether the player may add fields of their own to the stat block: it is one a note can hold, nothing keeps
+ * `custom-fields` from players (the template's `players`, the GM's DM-only list), and the list has room.
+ */
+export function customFieldsAllowed(statblock: unknown, properties: unknown = undefined, dmOnly: readonly string[] = []): boolean {
+  const found = collect(statblock, dmOnly);
+  if (!found || found.hidden.has(dmKey(CUSTOM_KEY))) return false;
+  if (accessOf(found.template, found.known.get(CUSTOM_KEY), CUSTOM_KEY) !== 'edit') return false;
+  const current = isObject(properties) ? properties[CUSTOM_KEY] : isTemplatedStatblock(statblock) ? statblock.fields[CUSTOM_KEY] : undefined;
+  if (current === undefined) return true;
+  return Array.isArray(current) && current.length < CUSTOM_LIMITS.fields;
+}
+
+/** Adds a field of the player's own (`{ name, value }`) to the note's properties; false when the list is not one or is full. */
+export function addCustomField(properties: unknown, name: string, kind: CustomKind): boolean {
+  if (!isObject(properties) || !validCustomName(name) || !CUSTOM_KINDS.includes(kind)) return false;
+  const current = properties[CUSTOM_KEY];
+  if (current !== undefined && !Array.isArray(current)) return false;
+  if ((current?.length ?? 0) >= CUSTOM_LIMITS.fields) return false;
+  const list: unknown[] = current ?? [];
+  list.push({ name: name.trim(), value: CUSTOM_START[kind] });
+  properties[CUSTOM_KEY] = list;
   return true;
 }

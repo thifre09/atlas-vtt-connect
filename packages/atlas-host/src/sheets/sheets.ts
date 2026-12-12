@@ -98,6 +98,10 @@ export const FIELD_LIMITS = {
 
 export type FieldKind = 'number' | 'text' | 'boolean';
 
+/** The property of a note where a player's own fields live: a list of `{ name, value }`. */
+export const CUSTOM_KEY = 'custom-fields';
+export const CUSTOM_LIMITS = { fields: 40, name: 60 } as const;
+
 /** The most items a list of a sheet may grow to, and the most lists one sheet offers. */
 export const LIST_LIMITS = { items: 60, perToken: 30 } as const;
 /** The largest picture a player may send for their sheet (bytes), and its text form in a message. */
@@ -135,6 +139,8 @@ export interface TokenSheet {
   lists?: SheetList[];
   /** Whether the player may send a new picture for the stat block. */
   image?: boolean;
+  /** Whether the player may add fields of their own (the `custom-fields` list of the note). */
+  custom?: boolean;
 }
 
 /** A roll with advantage or disadvantage: Atlas's dice set rule for that side decides what it does (`diceAdvantage`). */
@@ -557,7 +563,7 @@ export function isTokenSheets(value: unknown): value is TokenSheet[] {
     && Array.isArray(entry.resources) && entry.resources.length <= SHEET_LIMITS.resources && entry.resources.every(isSheetResource)
     && (entry.sheet === null || isPlayerSheet(entry.sheet)) && (entry.card === undefined || isSheetCard(entry.card))
     && (entry.fields === undefined || isSheetFields(entry.fields)) && (entry.lists === undefined || isSheetLists(entry.lists))
-    && (entry.image === undefined || typeof entry.image === 'boolean'));
+    && (entry.image === undefined || typeof entry.image === 'boolean') && (entry.custom === undefined || typeof entry.custom === 'boolean'));
 }
 
 /** A resource colour as a sheet may carry it. */

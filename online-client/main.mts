@@ -218,6 +218,7 @@ const sheets = new SheetView({
   onEdit: (tokenId, key, value) => session?.sendSheetEdit(tokenId, key, value) ?? false,
   onList: (tokenId, key, op, index) => session?.sendSheetList(tokenId, key, op, index) ?? false,
   onImage: (tokenId, mime, data) => session?.sendSheetImage(tokenId, mime, data) ?? false,
+  onCustom: (tokenId, name, kind) => session?.sendSheetCustom(tokenId, name, kind) ?? false,
 });
 const diceLog = new DiceLogView({
   panel: element('dice-log'), list: element('dice-log-list'), empty: element('dice-log-empty'),

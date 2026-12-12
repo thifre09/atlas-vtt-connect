@@ -6,7 +6,7 @@
  * disadvantage, both at once cancel, and a right-click offers the three. Its button shows only while the player has
  * sheets. Text only, never markup: everything comes from the GM. Shared with the Obsidian scene tab.
  */
-import { ABILITY_NAMES, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
+import { ABILITY_NAMES, CUSTOM_KEY, CUSTOM_LIMITS, modifierOf, rollableName, textParts, type AdvantageSide, type PlayerSheet, type SheetField, type SheetList, type SheetRollRef, type TokenSheet } from '../packages/atlas-host/src/sheets/sheets';
 import { toolIconUrl, type ToolIconName } from '../src/app/online/page/toolIcons';
 import { iconElement } from './icons.mts';
 import { sheetPicture } from './sheetImage.mts';
@@ -28,6 +28,8 @@ export interface SheetViewOptions {
   onList?(tokenId: string, key: string, op: 'add' | 'remove', index?: number): boolean;
   /** Sends the GM a new picture for the sheet of `tokenId`. */
   onImage?(tokenId: string, mime: 'image/webp' | 'image/jpeg', data: string): boolean;
+  /** Asks the GM to add a field of the player's own to the sheet of `tokenId`. */
+  onCustom?(tokenId: string, name: string, kind: 'text' | 'number' | 'boolean'): boolean;
   /** Whether this drawer's surface has the keyboard: inside Obsidian other panes' Escape must not close it. */
   active?: () => boolean;
   doc?: Document;
@@ -234,15 +236,17 @@ export class SheetView {
       (roll, label, title, advantage) => this.rollButton(entry.tokenId, roll, label, title, advantage),
       (link, roll, title, advantage) => this.wireRoll(link, entry.tokenId, roll, title, advantage),
     ) : []));
-    const editor = entry && this.options.onEdit
-      ? fieldsEditor(entry, body.ownerDocument, {
-        edit: (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false,
-        list: (key, op, index) => this.options.onList?.(entry.tokenId, key, op, index) ?? false,
-        image: (mime, data) => this.options.onImage?.(entry.tokenId, mime, data) ?? false,
-        open: this.editorOpen,
-        onToggle: (open) => { this.editorOpen = open; },
-      })
-      : null;
+    const handlers: SheetEditHandlers | null = entry && this.options.onEdit ? {
+      edit: (key, value) => this.options.onEdit?.(entry.tokenId, key, value) ?? false,
+      list: (key, op, index) => this.options.onList?.(entry.tokenId, key, op, index) ?? false,
+      image: (mime, data) => this.options.onImage?.(entry.tokenId, mime, data) ?? false,
+      custom: (name, kind) => this.options.onCustom?.(entry.tokenId, name, kind) ?? false,
+      open: this.editorOpen,
+      onToggle: (open) => { this.editorOpen = open; },
+    } : null;
+    const mine = entry && handlers ? customSection(entry, body.ownerDocument, handlers) : null;
+    const editor = entry && handlers ? fieldsEditor(entry, body.ownerDocument, handlers) : null;
+    if (mine) body.append(mine);
     if (editor) body.append(editor);
     // Drawn again, the panel would jump back to the top: it stays where the player was.
     panel.scrollTop = scrolled;
@@ -253,6 +257,7 @@ export interface SheetEditHandlers {
   edit: (key: string, value: number | string | boolean) => boolean;
   list: (key: string, op: 'add' | 'remove', index?: number) => boolean;
   image: (mime: 'image/webp' | 'image/jpeg', data: string) => boolean;
+  custom: (name: string, kind: 'text' | 'number' | 'boolean') => boolean;
   /** Whether the editor starts open, and where its opening and closing is told. */
   open: boolean;
   onToggle: (open: boolean) => void;
@@ -264,8 +269,9 @@ export interface SheetEditHandlers {
  * what the GM's note holds now (a refused value shows as it was).
  */
 export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image'>, doc: Document, handlers: SheetEditHandlers): HTMLElement | null {
-  const fields = entry.fields ?? [];
-  const lists = entry.lists ?? [];
+  // The player's own fields have their section (`customSection`), not a place among the note's values.
+  const fields = (entry.fields ?? []).filter((field) => !field.key.startsWith(`${CUSTOM_KEY}.`));
+  const lists = (entry.lists ?? []).filter((list) => list.key !== CUSTOM_KEY && !list.key.startsWith(`${CUSTOM_KEY}.`));
   if (fields.length === 0 && lists.length === 0 && !entry.image) return null;
   const edit = (key: string, value: number | string | boolean): boolean => handlers.edit(key, value);
   const box = doc.createElement('details');
@@ -311,42 +317,7 @@ export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image
     const name = doc.createElement('span');
     name.className = 'sheet-label';
     name.textContent = field.label;
-    const multiline = field.kind === 'text' && (String(field.value).includes('\n') || String(field.value).length > 80);
-    const input = doc.createElement(multiline ? 'textarea' : 'input');
-    input.className = 'sheet-field-input';
-    input.setAttribute('aria-label', field.label);
-    if (input instanceof HTMLInputElement && field.kind === 'boolean') {
-      input.type = 'checkbox';
-      input.checked = field.value === true;
-      input.addEventListener('change', () => { edit(field.key, input.checked); });
-    } else {
-      if (input instanceof HTMLInputElement) {
-        input.type = field.kind === 'number' ? 'number' : 'text';
-        if (field.kind === 'number') input.step = 'any';
-      } else input.rows = Math.min(8, Math.max(3, String(field.value).split('\n').length + 1));
-      input.value = String(field.value);
-      if (field.kind === 'text') input.maxLength = 2000;
-      const commit = (): void => {
-        if (input.value === String(field.value)) return;
-        if (field.kind === 'number') {
-          const number = Number(input.value);
-          if (input.value.trim() === '' || !Number.isFinite(number)) {
-            input.value = String(field.value);
-            return;
-          }
-          edit(field.key, number);
-        } else edit(field.key, input.value);
-      };
-      input.addEventListener('change', commit);
-      if (input instanceof HTMLInputElement) {
-        input.addEventListener('keydown', (event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            input.blur();
-          }
-        });
-      }
-    }
+    const input = valueInput(field, edit);
     row.append(name, input);
     box.append(row);
   }
@@ -365,6 +336,126 @@ export function fieldsEditor(entry: Pick<TokenSheet, 'fields' | 'lists' | 'image
     box.append(adds);
   }
   return box;
+}
+
+/** The input for one value of the sheet: a number, a text (a box when long) or a tick; sent when it is left or Enter is pressed, if it changed. */
+function valueInput(field: SheetField, edit: (key: string, value: number | string | boolean) => boolean): HTMLInputElement | HTMLTextAreaElement {
+  const doc = document;
+  const multiline = field.kind === 'text' && (String(field.value).includes('\n') || String(field.value).length > 80);
+  const input = doc.createElement(multiline ? 'textarea' : 'input');
+  input.className = 'sheet-field-input';
+  input.setAttribute('aria-label', field.label);
+  if (input instanceof HTMLInputElement && field.kind === 'boolean') {
+    input.type = 'checkbox';
+    input.checked = field.value === true;
+    input.addEventListener('change', () => { edit(field.key, input.checked); });
+  } else {
+    if (input instanceof HTMLInputElement) {
+      input.type = field.kind === 'number' ? 'number' : 'text';
+      if (field.kind === 'number') input.step = 'any';
+    } else input.rows = Math.min(8, Math.max(3, String(field.value).split('\n').length + 1));
+    input.value = String(field.value);
+    if (field.kind === 'text') input.maxLength = 2000;
+    const commit = (): void => {
+      if (input.value === String(field.value)) return;
+      if (field.kind === 'number') {
+        const number = Number(input.value);
+        if (input.value.trim() === '' || !Number.isFinite(number)) {
+          input.value = String(field.value);
+          return;
+        }
+        edit(field.key, number);
+      } else edit(field.key, input.value);
+    };
+    input.addEventListener('change', commit);
+    if (input instanceof HTMLInputElement) {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          input.blur();
+        }
+      });
+    }
+  }
+  return input;
+}
+
+/**
+ * "My fields": the fields the player made for themselves (the note's `custom-fields`), always in view like the
+ * sheet's own numbers, each a name and a value they can change or remove, and a small form to add another.
+ */
+export function customSection(entry: Pick<TokenSheet, 'fields' | 'custom'>, doc: Document, handlers: SheetEditHandlers): HTMLElement | null {
+  const rows = new Map<number, { name?: SheetField; value?: SheetField }>();
+  for (const field of entry.fields ?? []) {
+    const found = /^custom-fields\.(\d+)\.(name|value)$/.exec(field.key);
+    if (!found) continue;
+    const index = Number(found[1]);
+    const row = rows.get(index) ?? {};
+    if (found[2] === 'name') row.name = field;
+    else row.value = field;
+    rows.set(index, row);
+  }
+  if (rows.size === 0 && !entry.custom) return null;
+  const section = doc.createElement('section');
+  section.className = 'sheet-custom';
+  const title = doc.createElement('h4');
+  title.className = 'sheet-section';
+  title.textContent = 'My fields';
+  section.append(title);
+  for (const [index, row] of [...rows].sort((a, b) => a[0] - b[0])) {
+    if (!row.value) continue;
+    const line = doc.createElement('div');
+    line.className = 'sheet-custom-row';
+    const label = row.name ? valueInput(row.name, handlers.edit) : doc.createElement('span');
+    label.classList.add('sheet-custom-name');
+    label.setAttribute('aria-label', 'Field name');
+    const value = valueInput(row.value, handlers.edit);
+    value.classList.add('sheet-custom-value');
+    value.setAttribute('aria-label', row.name ? String(row.name.value) : 'Value');
+    const remove = doc.createElement('button');
+    remove.type = 'button';
+    remove.className = 'sheet-field-button sheet-custom-remove';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Remove ${row.name ? String(row.name.value) : 'field'}`);
+    remove.addEventListener('click', () => {
+      if (doc.defaultView?.confirm(`Remove "${row.name ? String(row.name.value) : 'this field'}"?`)) handlers.list(CUSTOM_KEY, 'remove', index);
+    });
+    line.append(label, value, remove);
+    section.append(line);
+  }
+  if (entry.custom) {
+    const form = doc.createElement('form');
+    form.className = 'sheet-custom-add';
+    const name = doc.createElement('input');
+    name.type = 'text';
+    name.className = 'sheet-field-input';
+    name.maxLength = CUSTOM_LIMITS.name;
+    name.placeholder = 'New field';
+    name.setAttribute('aria-label', 'Name of the new field');
+    const kind = doc.createElement('select');
+    kind.className = 'sheet-field-input';
+    kind.setAttribute('aria-label', 'Kind of value');
+    for (const [value, text] of [['text', 'Text'], ['number', 'Number'], ['boolean', 'Yes or no']] as const) {
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      kind.append(option);
+    }
+    const add = doc.createElement('button');
+    add.type = 'submit';
+    add.className = 'sheet-field-button';
+    add.textContent = 'Add field';
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const text = name.value.trim();
+      const chosen = kind.value;
+      if (text.length === 0 || (chosen !== 'text' && chosen !== 'number' && chosen !== 'boolean')) return;
+      if (handlers.custom(text, chosen)) name.value = '';
+    });
+    form.append(name, kind, add);
+    section.append(form);
+  }
+  return section;
 }
 
 /** What a roll on the sheet is drawn as: a button that asks the GM to roll it, or plain text in a preview. */

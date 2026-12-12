@@ -116,7 +116,7 @@ describe('online protocol', () => {
   });
 
   it('names what players may send: a resync, a token move, a dice roll, a laser, a roll from their sheet, a change to a value of it, a ping, a template, a pin they open, the 3D board and their phone in AR and its survey of the table', () => {
-    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-edit', 'sheet-image', 'sheet-list', 'sheet-roll', 'token-move']);
+    expect([...PLAYER_MESSAGE_TYPES].sort()).toEqual(['ar-survey', 'ar-view', 'board-request', 'cutscene-ready', 'dice-result', 'dice-roll', 'laser', 'map-ping', 'map-spell', 'map-template', 'note-request', 'player-color', 'scene-resync', 'sheet-custom', 'sheet-edit', 'sheet-image', 'sheet-list', 'sheet-roll', 'token-move']);
   });
 
   describe('sheet-edit', () => {
@@ -128,6 +128,18 @@ describe('online protocol', () => {
     it('refuses a value that is no plain one, an empty or long key, and a bad token', () => {
       for (const bad of [{ ...ok, value: { a: 1 } }, { ...ok, value: [1] }, { ...ok, value: null }, { ...ok, key: '' }, { ...ok, key: 'k'.repeat(129) }, { ...ok, tokenId: 5 }]) {
         expect(decode(bad).kind).not.toBe('message');
+      }
+    });
+  });
+
+  describe('sheet-custom', () => {
+    const decode = (message: unknown): { kind: string } => decodeControl(JSON.stringify(message));
+    it('accepts a name and a kind of value', () => {
+      for (const kind of ['text', 'number', 'boolean']) expect(decode({ v: 1, type: 'sheet-custom', tokenId: 't1', name: 'Gold', kind }).kind).toBe('message');
+    });
+    it('refuses an empty or long name, a name of two lines and another kind', () => {
+      for (const bad of [{ name: '' }, { name: '   ' }, { name: 'x'.repeat(61) }, { name: 'a\nb' }, { kind: 'list' }, { name: 4 }]) {
+        expect(decode({ v: 1, type: 'sheet-custom', tokenId: 't1', name: 'Gold', kind: 'text', ...bad }).kind).not.toBe('message');
       }
     });
   });
